@@ -15,7 +15,10 @@ def run(archive):
                      "occupied":len(s["stays"]),
                      "conflicts":dict(Counter(x["reason"] for x in conflicts)),
                      "violations":dict(Counter(x["reason"] for x in violations))})
-    return {"rotations":len(rows),"passed":not any(x["violations"] for x in rows),"results":rows}
+    return {"rotations":len(rows),"passed":not any(x["violations"] for x in rows),
+            "conflict_total":sum(sum(x["conflicts"].values()) for x in rows),
+            "violation_total":sum(sum(x["violations"].values()) for x in rows),
+            "results":rows}
 
 def main():
     p=argparse.ArgumentParser()

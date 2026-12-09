@@ -127,3 +127,7 @@ The destination must not exist; SQLite's online backup API includes committed WA
 ### Storage schema v2
 
 Opening a legacy database migrates the old JSON snapshot transactionally, retaining its revision and account/session tables. Back up the DB before upgrading. A failed migration rolls back; schema v2 cannot be opened safely with old backend versions. Employees, rooms, beds, reservations, stays, guests, facilities, schedule, bookings, maintenance and rotations are separate SQL tables. Foreign keys, unique occupied beds, unique employee reservations and unique active sport bookings are enforced by SQLite. Optional attributes, rotation documents and historical metadata remain JSON. Domain code still operates on complete snapshots and writes the affected state atomically by replacing entity rows; this is not yet a fully incremental ORM persistence model.
+
+### CI acceptance fixture
+
+CI generates a tiny invented case archive with all seven CSV headers and two real-format XLSX rotations. It tests initial import, persistence, rotation application, guest reconciliation and reopening the database. A separate Docker job builds the image, seeds the generated archive, starts the API and checks readiness and OpenAPI. This is not a substitute for acceptance on the original 16-rotation case archive. No original case records are in the CI fixture.

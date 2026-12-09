@@ -9,3 +9,5 @@ Priority: correctness over extra features. Scope: planned/physical residence con
 - Full CI and Docker; final evidence on exact commit.
 
 Known remaining gaps: full original-data REST acceptance, frontend integration and offline client assets, explicit API response models, dependency locking, independent security review. Building department specialization and temporary reservation policy need customer confirmation. Not a production certification.
+
+RED evidence: commit e0a8ddb, GitHub run 48278513989, 62 tests, three assertion failures and one snapshot KeyError. Existing 58 tests passed. GREEN patch targets only the four reproduced defects; pending full verification.

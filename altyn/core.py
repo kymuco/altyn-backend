@@ -1,6 +1,7 @@
 """Deterministic allocation and source adapters. No network dependencies."""
 import csv
 import io
+import re
 import zipfile
 from copy import deepcopy
 from datetime import date, datetime, timedelta
@@ -100,7 +101,13 @@ def import_archive(raw):
         rooms = keyed(read("комнаты.csv"), lambda r: dict(id=r["Комната"], building=r["Корпус"], camp=r["Лагерь"], floor=int(r["Этаж"]), capacity=int(r["Мест"]), female=r["Женский этаж"]=="да", status=r["Статус"]))
         beds = keyed(read("койко_места.csv"), lambda r: dict(id=r["Койко-место"], room_id=r["Комната"], reserved=[v for v in (r["Закреплено за (таб. №)"],r["Сменщик (таб. №)"]) if v]))
         guests = keyed(read("гости_брони.csv"), lambda r: dict(id=r["ID"], name=r["ФИО"], sex=r["Пол"], organization=r["Организация"], purpose=r["Цель"], start=day(r["Дата заезда"]), end=day(r["Дата выезда"]), camp=PIONEER))
-        stays = keyed(read("заселение_на_10.12.2026.csv"), lambda r: dict(id=r["Таб. № / ID"], bed_id=r["Койко-место"], kind="employee" if r["Кто"]=="Сотрудник" else "guest", start=day(r["Заехал"]), end=day(r["Плановый выезд"])))
+        snapshots = [(n, re.fullmatch(r"заселение_на_(\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2})\.csv", n)) for n in names]
+        snapshots = [(n, m.group(1)) for n, m in snapshots if m]
+        if len(snapshots) != 1:
+            raise ValueError("Exactly one dated occupancy snapshot required")
+        snapshot_name, snapshot_date = snapshots[0]
+        snapshot_date = day(snapshot_date)
+        stays = keyed(read(snapshot_name), lambda r: dict(id=r["Таб. № / ID"], bed_id=r["Койко-место"], kind="employee" if r["Кто"]=="Сотрудник" else "guest", start=day(r["Заехал"]), end=day(r["Плановый выезд"])))
         facilities = keyed(read("спорт_объекты.csv"), lambda r: dict(id=r["Лагерь"]+":"+r["Объект"], name=r["Объект"], camp=r["Лагерь"], capacity=int(r["Мест на одно занятие"]), instructor=r["Инструктор"]))
         schedule = [dict(id=str(i), facility_id=r["Лагерь"]+":"+r["Объект"], weekday=r["День"], start=r["Начало"], end=r["Конец"], type=r["Тип"]) for i,r in enumerate(read("спорт_расписание.csv"),1)]
         rotations = {}
@@ -110,7 +117,7 @@ def import_archive(raw):
                 if r["date"] in rotations:
                     raise ValueError("Duplicate rotation")
                 rotations[r["date"]] = r
-    s = dict(date="2026-12-10", employees=employees, rooms=rooms, beds=beds, guests=guests,
+    s = dict(date=snapshot_date, employees=employees, rooms=rooms, beds=beds, guests=guests,
              stays=stays, facilities=facilities, schedule=schedule, rotations=rotations, applied=[],
              bookings={}, maintenance={}, history=[], unresolved=[])
     if any(b["room_id"] not in rooms or any(x not in employees for x in b["reserved"]) for b in beds.values()):
@@ -326,8 +333,13 @@ def validate_state(s):
     if errors: return errors
     for id,p in s["employees"].items():
         partner=p.get("partner")
-        if partner and (partner not in s["employees"] or s["employees"][partner].get("partner")!=id or reserved.get(id)!=reserved.get(partner)):
-            errors.append({"id":id,"reason":"PARTNER_RESERVATION_MISMATCH"})
+        if partner:
+            if partner==id or partner not in s["employees"] or s["employees"][partner].get("partner")!=id or reserved.get(id)!=reserved.get(partner):
+                errors.append({"id":id,"reason":"PARTNER_RESERVATION_MISMATCH"})
+            if id in s["stays"] and partner in s["stays"]:
+                errors.append({"id":id,"reason":"PARTNER_SIMULTANEOUS_STAY"})
+            if id in s["stays"] and reserved.get(id)!=s["stays"][id]["bed_id"]:
+                errors.append({"id":id,"reason":"PARTNER_ACTIVE_WITHOUT_SHARED_RESERVATION"})
     for id,stay in s["stays"].items():
         bed=stay["bed_id"]
         if bed in occupied:

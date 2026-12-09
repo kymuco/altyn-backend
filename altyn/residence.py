@@ -20,6 +20,8 @@ def residents(s,room):
 
 def physical_options(s,id,planned):
     p=core.occupant(s,planned)
+    if planned["kind"]=="employee" and p.get("partner") and p["partner"] in actual(s):
+        raise ValueError("PARTNER_PHYSICALLY_PRESENT")
     bed=s["beds"][planned["bed_id"]]
     # Check the same rules against actual occupants, not the projected roster.
     shadow={**s,"stays":actual(s)}
@@ -62,3 +64,28 @@ def status(s,id):
     return {"status":label,"stay":present,"planned_stay":planned,
             "room":s["rooms"][room_id(s,present["bed_id"])] if present else None,
             "planned_room":s["rooms"][room_id(s,planned["bed_id"])] if planned else None}
+
+def bed_views(s):
+    """Both rosters, with conservative availability for an unallocated bed."""
+    planned={x["bed_id"]:x for x in s["stays"].values()}
+    present={x["bed_id"]:x for x in actual(s).values()}
+    return [
+        {**b,"stay":planned.get(b["id"]),
+         "planned_stay":planned.get(b["id"]),"actual_stay":present.get(b["id"]),
+         "available":b["id"] not in planned and b["id"] not in present
+                     and not b["reserved"] and s["rooms"][b["room_id"]]["status"]=="работает"}
+        for b in s["beds"].values()
+    ]
+
+def camp_summary(s):
+    rows=core.overview(s)
+    beds=bed_views(s)
+    for row in rows:
+        in_camp=[b for b in beds if s["rooms"][b["room_id"]]["camp"]==row["camp"]]
+        row.update(
+            planned_occupied=row["occupied"],planned_free=row["free"],
+            physical_occupied=sum(b["actual_stay"] is not None for b in in_camp),
+            physical_free=sum(b["actual_stay"] is None and s["rooms"][b["room_id"]]["status"]=="работает" for b in in_camp),
+            unallocated_free=sum(b["available"] for b in in_camp),
+        )
+    return rows

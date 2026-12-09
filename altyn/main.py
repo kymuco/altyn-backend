@@ -88,7 +88,7 @@ def event(s,action,**details):
 @app.get(P+"/overview")
 def overview(user=Depends(control)):
     rev,s=store().load()
-    return {"revision":rev,"date":s["date"],"camps":core.overview(s),"unresolved":s["unresolved"],"physical_occupied":len(residence.actual(s))}
+    return {"revision":rev,"date":s["date"],"camps":residence.camp_summary(s),"unresolved":s["unresolved"],"physical_occupied":len(residence.actual(s))}
 @app.get(P+"/camps")
 def camps(user=Depends(control)): return sorted({r["camp"] for r in state()["rooms"].values()})
 @app.get(P+"/buildings")
@@ -157,13 +157,10 @@ def rooms(camp:str|None=None,building:str|None=None,user=Depends(control)):
 @app.get(P+"/rooms/{id}")
 def room(id:str,user=Depends(control)):
     s=state()
-    occupied={x["bed_id"]:x for x in s["stays"].values()}
-    return {**s["rooms"][id],"beds":[{**b,"stay":occupied.get(b["id"])} for b in s["beds"].values() if b["room_id"]==id]}
+    return {**s["rooms"][id],"beds":[b for b in residence.bed_views(s) if b["room_id"]==id]}
 @app.get(P+"/beds")
 def beds(user=Depends(control)):
-    s=state()
-    occupied={x["bed_id"]:x for x in s["stays"].values()}
-    return [{**b,"stay":occupied.get(b["id"]),"available":b["id"] not in occupied and s["rooms"][b["room_id"]]["status"]=="работает" and not b["reserved"]} for b in s["beds"].values()]
+    return residence.bed_views(state())
 @app.get(P+"/occupancy")
 def occupancy(user=Depends(control)): return list(state()["stays"].values())
 @app.get(P+"/guest-bookings")

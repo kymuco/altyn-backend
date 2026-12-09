@@ -7,3 +7,5 @@ Task: atomic batch residence confirmations and an independent daily HTTP accepta
 Ruling: batch confirms arrival/departure only; no physical eviction or implicit confirmation by planning. The runner simulates punctual arrivals/departures and stops on an unexpected failure. No real personal data committed. Customer policy for department specialization remains unconfirmed.
 
 RED: commit 6d4d0e6, run 48281368893; 65 tests, two expected HTTP 404 failures (missing batch route) and one expected missing run_rest method error. GREEN implementation pending verification.
+
+Second RED: commit 0ec516f, run 48282087994; 64 passed, one failed (missing imported_rotations field). GREEN changes acceptance runner to upload workbooks via production multipart route and compare imported dates with source. No production allocation changes.

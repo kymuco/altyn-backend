@@ -31,6 +31,8 @@ def run_rest(archive):
     import os
     import secrets
     import tempfile
+    import zipfile
+    from .core import rotation as parse_rotation
     from datetime import date,timedelta
     from unittest.mock import patch
     from fastapi.testclient import TestClient
@@ -39,14 +41,14 @@ def run_rest(archive):
     from .main import app
 
     initial=import_archive(Path(archive).read_bytes())
-    report={"rotations":0,"days":0,"conflict_total":0,"violation_total":0,
+    report={"imported_rotations":0,"rotations":0,"days":0,"conflict_total":0,"violation_total":0,
             "roster_mismatch_days":0,"physical_mismatch_days":0,"hr_conflict_total":0}
     expected={p["id"] for p in initial["stays"].values() if p["kind"]=="employee"}
     on=date.fromisoformat(initial["date"])
     last=max([on]+[date.fromisoformat(k) for k in initial["rotations"]])
     if (last-on).days>366: raise ValueError("Acceptance horizon exceeds 366 days")
     with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,{"ALTYN_DB":str(Path(tmp)/"acceptance.db")}):
-        st=Store();st.seed(initial)
+        st=Store();st.seed({**initial,"rotations":{}})
         password=secrets.token_urlsafe(24)
         Accounts(st).provision("acceptance-admin",password,"admin")
         with TestClient(app) as client:
@@ -74,11 +76,30 @@ def run_rest(archive):
                 if planned_map!=actual_map or len(actual_map)!=len(actual) or len(set(actual_map.values()))!=len(actual):
                     report["physical_mismatch_days"]+=1
                 report["violation_total"]+=len(get("/validation")["violations"])
+            # Initial CSV snapshot is seeded; every future HR workbook goes
+            # through the same multipart endpoint used by the commandant.
+            imported=set()
+            with zipfile.ZipFile(archive) as source:
+                for info in source.infolist():
+                    if info.is_dir() or not info.filename.lower().endswith(".xlsx"): continue
+                    raw=source.read(info)
+                    rotation_date=parse_rotation(raw)["date"]
+                    if rotation_date<=initial["date"]: continue
+                    response=client.post("/api/v1/rotations/import",headers=h,
+                                         files={"file":("rotation.xlsx",raw,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
+                    if not response.is_success:
+                        raise RuntimeError("Acceptance HTTP failure: POST /rotations/import "+str(response.status_code))
+                    result=response.json()
+                    if result["id"]!=rotation_date or result["duplicate"]:
+                        raise RuntimeError("Unexpected workbook import result")
+                    imported.add(rotation_date)
+            if imported!={k for k in initial["rotations"] if k>initial["date"]}:
+                raise RuntimeError("Imported rotation dates differ from source")
+            report["imported_rotations"]=len(imported)
             validate_day(on.isoformat())
             while on<last:
                 on+=timedelta(days=1)
                 day=on.isoformat()
-                before=get("/overview")
                 rotation=initial["rotations"].get(day)
                 if rotation:
                     outgoing={p["id"] for p in rotation["departures"]}

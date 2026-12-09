@@ -166,3 +166,5 @@ Run strict daily acceptance locally, without uploading the source archive:
     python -m altyn.acceptance "Материалы_Разработка_продукта.zip" --rest
 
 This runs production HTTP routes through ASGI TestClient, with a temporary isolated SQLite DB and a generated local account. It validates the planned roster against the input HR lists and guest intervals and the physical roster against the explicitly confirmed plan. It simulates punctual arrivals/departures, including dates between rotations. Only counts are printed; conflicts, roster mismatches or violations fail the run. For the core-only runner use --strict to also fail on allocation conflicts; the legacy default only fails on rule violations. The generated fixture is exercised in CI. This is not a network/client UI acceptance or a production deployment certificate.
+
+The REST acceptance runner now imports every future Excel workbook through multipart POST /rotations/import rather than preloading the rotation table. imported_rotations reports the number of successfully uploaded workbooks. The initial CSV snapshot is still seeded locally by design.

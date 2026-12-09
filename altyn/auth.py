@@ -22,6 +22,10 @@ class Accounts:
     def __init__(self,store=None):
         self.store=store or Store()
         with closing(self.store.connect()) as db, db:
+            required={"accounts","sessions","sessions_user","login_admission","login_admission_expires"}
+            names={row[0] for row in db.execute("SELECT name FROM sqlite_master")}
+            if required.issubset(names): return
+            db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS accounts (
                 username TEXT PRIMARY KEY, salt BLOB NOT NULL, digest BLOB NOT NULL,
                 role TEXT NOT NULL, employee_id TEXT)""")

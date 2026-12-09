@@ -44,6 +44,12 @@ class Store:
     def __init__(self,path=None):
         self.path=path or os.getenv("ALTYN_DB","altyn.db")
         with closing(self.connect()) as db, db:
+            # An initialized database needs no write lock for ordinary reads.
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='storage_version'").fetchone():
+                version=db.execute("SELECT version FROM storage_version WHERE id=1").fetchone()
+                if version is not None:
+                    if version!=(2,): raise RuntimeError("UNSUPPORTED_STORAGE_VERSION")
+                    return
             db.execute("BEGIN IMMEDIATE")
             for sql in SCHEMA: db.execute(sql)
             version=db.execute("SELECT version FROM storage_version WHERE id=1").fetchone()

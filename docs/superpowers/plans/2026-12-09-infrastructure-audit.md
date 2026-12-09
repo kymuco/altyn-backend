@@ -1,0 +1,3 @@
+# Infrastructure audit corrections
+
+RED commit 3f62207, CI 48285115860, 77 tests: 4 assertion failures, 1 SQLite lock error; prior 72 pass. Tests cover oversized fixed/chunked bodies, raw password validation response, concurrent read, parser event loop. GREEN fixes these and pins dependency versions, CI actions and Docker base observed in prior green run 48284449653. Rulings: bounded in-memory request buffering for small API bodies, no change to allocation behavior; reverse proxy TLS, external rate limits, facility-scoped instructor permissions, full CVE sweep and original REST acceptance remain outside this patch. No original data committed. Final CI must be green before claiming verified.

@@ -11,12 +11,15 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from openpyxl.utils.exceptions import InvalidFileException
 from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+from .http_limits import RequestBodyLimit
 from pydantic import BaseModel, Field
 from . import core, sports as sport_engine, residence, pairs
 from .store import Store
 from .auth import Accounts
 
 app=FastAPI(title="Altyn Core",version="0.1.0")
+app.add_middleware(RequestBodyLimit)
 P="/api/v1"
 origins=[x.strip() for x in os.getenv("ALTYN_CORS_ORIGINS","").split(",") if x.strip()]
 if origins:
@@ -26,6 +29,11 @@ bearer=HTTPBearer(auto_error=False)
 def store(): return Store()
 def state():
     return store().load()[1]
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request,exc):
+    # Pydantic's default error includes input values, potentially credentials.
+    detail=[{"loc":list(e["loc"]),"msg":e["msg"],"type":e["type"]} for e in exc.errors()]
+    return JSONResponse(status_code=422,content={"detail":detail})
 @app.exception_handler(sqlite3.IntegrityError)
 async def integrity_error(request,exc):
     return JSONResponse(status_code=409,content={"detail":"DATABASE_CONSTRAINT_VIOLATION"})
@@ -218,13 +226,14 @@ def rotations(user=Depends(control)):
 @app.get(P+"/rotations/{id}")
 def rotation(id:str,user=Depends(control)): return state()["rotations"][id]
 @app.post(P+"/rotations/import")
-async def upload(file:UploadFile=File(...),user=Depends(admin)):
+def upload(file:UploadFile=File(...),user=Depends(admin)):
+    # Sync route is run in FastAPI's worker pool, not the event loop.
     try:
-        r=core.rotation(await file.read(5_000_001))
+        r=core.rotation(file.file.read(5_000_001))
     except (ValueError,KeyError,TypeError,zipfile.BadZipFile,InvalidFileException,IndexError) as exc:
         raise HTTPException(422,"Invalid rotation workbook") from exc
     finally:
-        await file.close()
+        file.file.close()
     with store().edit() as s:
         if r["date"] in s["rotations"]:
             if s["rotations"][r["date"]]!=r: raise ValueError("Rotation date already exists")

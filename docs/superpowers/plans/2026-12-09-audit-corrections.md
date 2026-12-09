@@ -1,0 +1,3 @@
+# Audit corrections
+
+Baseline 4389f0b. RED 3edcc97, run 48284185989: 72 tests, 7 assertion failures (including subtests) and 2 missing-function errors; previous tests pass. Fix reciprocal reservations, absent partner profile compatibility, overlapping facility schedules and legacy capacity, independent physical validation, required revision for manual moves. Rulings: physical validator ignores future reservations and permits overdue departures; invalid new overlapping schedules rejected, legacy capacity conservatively shared. No TLS deployment, dependency scan or storage migration implied. GREEN requires test and Docker CI on exact head.

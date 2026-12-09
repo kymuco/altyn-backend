@@ -403,27 +403,46 @@ class Repair(BaseModel):
     description:str=Field(min_length=1,max_length=2000)
 class RepairStatus(BaseModel):
     status:Literal["open","in_progress","closed"]
+class RepairAssignment(BaseModel):
+    assignee:str=Field(min_length=1,max_length=128)
+@app.get(P+"/maintenance/masters")
+def masters(user=Depends(admin)):
+    return Accounts(store()).list_role("master")
 @app.get(P+"/maintenance")
 def maintenance(user=Depends(roles("admin","manager","master"))):
-    return list(state()["maintenance"].values())
-@app.post(P+"/maintenance")
+    return [x for x in state()["maintenance"].values() if user["role"]!="master" or x.get("assignee")==user["username"]]
+@app.post(P+"/maintenance",status_code=201)
 def repair(body:Repair,user=Depends(admin)):
     with store().edit() as s:
         s["rooms"][body.room_id]
         id=secrets.token_hex(12)
-        s["maintenance"][id]={"id":id,**body.model_dump(),"status":"open"}
+        item={"id":id,**body.model_dump(),"status":"open","assignee":None,"created_by":user["username"],"created_at":time.time()}
+        s["maintenance"][id]=item
         event(s,"repair_open",actor=user["username"],id=id)
-    return {"id":id}
+    return item
+@app.put(P+"/maintenance/{id}/assignee")
+def assign_repair(id:str,body:RepairAssignment,user=Depends(admin)):
+    if body.assignee not in Accounts(store()).list_role("master"): raise ValueError("UNKNOWN_MASTER")
+    with store().edit() as s:
+        item=s["maintenance"][id]
+        if item["status"]=="closed": raise ValueError("REPAIR_CLOSED")
+        if item.get("assignee")!=body.assignee:
+            item["assignee"]=body.assignee
+            event(s,"repair_assign",actor=user["username"],id=id,assignee=body.assignee)
+    return item
 @app.patch(P+"/maintenance/{id}")
 def repair_status(id:str,body:RepairStatus,user=Depends(roles("admin","master"))):
     with store().edit() as s:
         item=s["maintenance"][id]
+        if user["role"]=="master" and item.get("assignee")!=user["username"]:
+            raise HTTPException(403,"Forbidden")
         allowed={"open":{"in_progress","closed"},"in_progress":{"closed"},"closed":set()}
         if body.status!=item["status"]:
             if body.status not in allowed[item["status"]]: raise ValueError("INVALID_REPAIR_TRANSITION")
+            if body.status=="in_progress" and not item.get("assignee"): raise ValueError("MASTER_REQUIRED")
             item["status"]=body.status
             event(s,"repair_status",actor=user["username"],id=id,status=body.status)
-    return {"status":body.status}
+    return item
 class RoomStatus(BaseModel):
     status:Literal["работает","на ремонте"]
 @app.patch(P+"/rooms/{id}")

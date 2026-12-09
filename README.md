@@ -55,7 +55,7 @@ movement can rebind a fixed pair to a compatible vacant unreserved bed.
 Automatic allocation keeps a valid fixed bed; if unavailable, it may rebind both partners to a compatible free unreserved bed without moving another resident. Global optimization remains open. Building specialization beyond gender, guest and L1/L2 is
 not enforced pending confirmation. Existing dataset inconsistencies need explicit
 reporting. Employee creation and descriptive edits, manual rotation creation/editing and future guest booking create/edit/cancel are supported. Changing employee allocation-critical fields or shift partners, deleting employees, and editing sports schedules remain open.
-No repair assignee workflow, per-camp admin permissions,
+No per-camp admin permissions,
 external identity integration, login rate limiting, HTTPS deployment or frontend yet.
 Audit records actors for existing domain mutations, but is not immutable and does not cover authentication activity.
 The model uses date intervals with exclusive checkout day. Initial date is the
@@ -104,3 +104,22 @@ algorithm is conservative and greedy, not proof of global infeasibility.
 ### Sports booking policy
 
 Default: worker must be currently in residence and session date within their stay; overlapping sessions are rejected. The optional outside-work rule (08–20 day / 20–08 night) and calendar-week limit are disabled by default pending customer confirmation. Admin can set them via PUT /api/v1/sports/policy. POST /sports/bookings accepts join_waitlist=true to opt into a persistent FIFO queue; default false retains HTTP 409 SESSION_FULL. Cancellation promotes eligible queued workers in the same transaction. Queue positions are computed on read. Attendance requires a confirmed booking on the modeled session date. Time-of-day cutoffs and instructor facility-level permissions are not yet supported. The model date is explicit, not the wall clock. Existing bookings are not retroactively cancelled when a policy changes.
+
+### Maintenance
+
+GET /maintenance/masters lists provisioned master usernames for admins. PUT /maintenance/{id}/assignee assigns a registered master. Masters see and update only their assigned requests. Closed requests are terminal; closing a repair ticket does not automatically reopen the room, which is a separate admin action.
+
+### Docker (local demo)
+
+    docker compose build
+    docker compose run --rm api python -m altyn.seed /imports/Материалы_Разработка_продукта.zip
+    docker compose run --rm api python -m altyn.accounts admin --role admin
+    docker compose up -d
+
+Place the case archive in a local imports/ directory first (not committed). The container stores its SQLite database in a named volume. Default host binding is 127.0.0.1:8000; set ALTYN_BIND=0.0.0.0 for trusted LAN testing only. CORS origins are configurable. No TLS is bundled. Images and dependencies need internet at build time, not runtime.
+
+### Backup
+
+    python -m altyn.backup /secure/path/altyn-2026-12-10.db
+
+The destination must not exist; SQLite's online backup API includes committed WAL data. A backup includes private staff data and account hashes/sessions, so restrict filesystem access and do not publish it. For recovery stop all server processes, preserve the original DB and WAL/SHM files, verify backup integrity, use a fresh DB path and revoke restored sessions before resuming service (DELETE FROM sessions using local SQLite). No automatic restore API is exposed.

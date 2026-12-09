@@ -37,6 +37,11 @@ class Accounts:
         with closing(self.store.connect()) as db, db:
             db.execute("INSERT INTO accounts VALUES(?,?,?,?,?) ON CONFLICT(username) DO UPDATE SET salt=excluded.salt,digest=excluded.digest,role=excluded.role,employee_id=excluded.employee_id",(username,salt,digest,role,employee_id))
             db.execute("DELETE FROM sessions WHERE username=?",(username,))
+    def list_role(self,role):
+        if role not in ROLES: raise ValueError("INVALID_ROLE")
+        with closing(self.store.connect()) as db:
+            rows=db.execute("SELECT username FROM accounts WHERE role=? ORDER BY username",(role,)).fetchall()
+        return [row[0] for row in rows]
     def login(self,username,password):
         with closing(self.store.connect()) as db:
             row=db.execute("SELECT salt,digest,role FROM accounts WHERE username=?",(username,)).fetchone()

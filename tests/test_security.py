@@ -17,6 +17,7 @@ class SecurityTests(unittest.TestCase):
         self.env=patch.dict(os.environ,{"ALTYN_DB":self.db})
         self.env.start();self.addCleanup(self.env.stop)
         s=fixture()
+        s["sport_policy"]={"require_on_site":False}
         s["facilities"]={"f":{"id":"f","name":"Gym","camp":s["employees"]["1"]["camp"],"capacity":1}}
         s["schedule"]=[{"id":"1","facility_id":"f","weekday":"Чт","start":"17:00","end":"18:00","type":"Gym"}]
         Store(self.db).seed(s)

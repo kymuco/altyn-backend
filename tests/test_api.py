@@ -15,6 +15,7 @@ class APITests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             db=t+"/test.db"
             state=fixture()
+            state["sport_policy"]={"require_on_site":False}
             state["facilities"]={"f":{"id":"f","name":"Gym","camp":state["employees"]["1"]["camp"],"capacity":1}}
             state["schedule"]=[{"id":"1","facility_id":"f","weekday":"Чт","start":"17:00","end":"18:00","type":"Gym"}]
             Store(db).seed(state)

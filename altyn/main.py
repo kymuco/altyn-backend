@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from openpyxl.utils.exceptions import InvalidFileException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from . import core
+from . import core, sports as sport_engine
 from .store import Store
 from .auth import Accounts
 
@@ -354,46 +354,49 @@ def sessions(on:date|None=None,user=Depends(auth)):
     s=state(); camp=s["employees"][user["employee_id"]]["camp"] if user["role"]=="worker" else None
     return core.sessions(s,on.isoformat() if on else s["date"],camp)
 class Booking(BaseModel):
-    session_id:str
+    session_id:str=Field(min_length=1,max_length=128)
+    join_waitlist:bool=False
+class SportPolicy(BaseModel):
+    require_on_site:bool=True
+    outside_work:bool=False
+    weekly_limit:int|None=Field(default=None,ge=1,le=50)
+@app.get(P+"/sports/policy")
+def sport_policy(user=Depends(auth)):
+    return sport_engine.policy(state())
+@app.put(P+"/sports/policy")
+def update_sport_policy(body:SportPolicy,user=Depends(admin)):
+    with store().edit() as s:
+        s["sport_policy"]=body.model_dump()
+        event(s,"sport_policy",actor=user["username"],policy=s["sport_policy"])
+    return body
 @app.post(P+"/sports/bookings")
 def book(body:Booking,user=Depends(worker)):
     with store().edit() as s:
-        id=user["employee_id"]; camp=s["employees"][id]["camp"]
-        on=core.day(body.session_id.split(":")[0])
-        if on<s["date"]: raise ValueError("Session is in the past")
-        session=next((x for x in core.sessions(s,on,camp) if x["id"]==body.session_id),None)
-        if session is None: raise HTTPException(404,"Session not found")
-        old=next((b for b in s["bookings"].values() if b["employee_id"]==id and b["session_id"]==session["id"] and b["status"]!="cancelled"),None)
-        if old: return old
-        if session["available"]<=0: raise ValueError("SESSION_FULL")
-        booking={"id":secrets.token_hex(12),"employee_id":id,"session_id":session["id"],"status":"booked"}
-        s["bookings"][booking["id"]]=booking
-        event(s,"sport_booking",actor=user["username"],id=booking["id"])
-    return booking
+        b,created,promoted=sport_engine.book(s,user["employee_id"],body.session_id,body.join_waitlist)
+        if created: event(s,"sport_booking",actor=user["username"],id=b["id"],status=b["status"])
+        for id in promoted: event(s,"sport_promote",actor=user["username"],id=id)
+        result=sport_engine.view(s,b)
+    return result
 @app.get(P+"/me/bookings")
 def my_bookings(user=Depends(worker)):
-    return [b for b in state()["bookings"].values() if b["employee_id"]==user["employee_id"]]
+    s=state()
+    return [sport_engine.view(s,b) for b in s["bookings"].values() if b["employee_id"]==user["employee_id"]]
 @app.delete(P+"/sports/bookings/{id}")
 def cancel(id:str,user=Depends(worker)):
     with store().edit() as s:
-        b=s["bookings"][id]
-        if b["employee_id"]!=user["employee_id"]: raise HTTPException(403,"Forbidden")
-        if b["status"]=="attended": raise ValueError("Already attended")
-        if b["status"]!="cancelled":
-            b["status"]="cancelled"
-            event(s,"sport_cancel",actor=user["username"],id=id)
+        if s["bookings"][id]["employee_id"]!=user["employee_id"]: raise HTTPException(403,"Forbidden")
+        changed,promoted=sport_engine.cancel(s,id)
+        if changed: event(s,"sport_cancel",actor=user["username"],id=id)
+        for other in promoted: event(s,"sport_promote",actor=user["username"],id=other)
     return {"status":"cancelled"}
 @app.get(P+"/sports/bookings")
 def bookings(session_id:str,user=Depends(sports)):
-    return [b for b in state()["bookings"].values() if b["session_id"]==session_id]
+    s=state()
+    return [sport_engine.view(s,b) for b in s["bookings"].values() if b["session_id"]==session_id]
 @app.post(P+"/sports/bookings/{id}/attendance")
 def attendance(id:str,user=Depends(sports)):
     with store().edit() as s:
-        b=s["bookings"][id]
-        if b["status"]=="cancelled": raise ValueError("Cancelled booking")
-        if b["status"]!="attended":
-            b["status"]="attended"
-            event(s,"sport_attendance",actor=user["username"],id=id)
+        if sport_engine.attendance(s,id): event(s,"sport_attendance",actor=user["username"],id=id)
     return {"status":"attended"}
 class Repair(BaseModel):
     room_id:str

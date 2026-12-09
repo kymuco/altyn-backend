@@ -466,6 +466,7 @@ def sessions(s, on, camp=None):
         f=s["facilities"][item["facility_id"]]
         if item["weekday"]!=weekday or (camp and f["camp"]!=camp): continue
         id=on+":"+item["id"]
-        count=sum(b["session_id"]==id and b["status"]!="cancelled" for b in s["bookings"].values())
-        result.append({**item,"id":id,"date":on,"camp":f["camp"],"facility":f["name"],"capacity":f["capacity"],"booked":count,"available":max(0,f["capacity"]-count)})
+        count=sum(b["session_id"]==id and b["status"] in ("booked","attended") for b in s["bookings"].values())
+        waiting=sum(b["session_id"]==id and b["status"]=="waitlist" for b in s["bookings"].values())
+        result.append({**item,"id":id,"date":on,"camp":f["camp"],"facility":f["name"],"capacity":f["capacity"],"booked":count,"waiting":waiting,"available":max(0,f["capacity"]-count)})
     return result

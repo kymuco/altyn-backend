@@ -123,3 +123,7 @@ Place the case archive in a local imports/ directory first (not committed). The 
     python -m altyn.backup /secure/path/altyn-2026-12-10.db
 
 The destination must not exist; SQLite's online backup API includes committed WAL data. A backup includes private staff data and account hashes/sessions, so restrict filesystem access and do not publish it. For recovery stop all server processes, preserve the original DB and WAL/SHM files, verify backup integrity, use a fresh DB path and revoke restored sessions before resuming service (DELETE FROM sessions using local SQLite). No automatic restore API is exposed.
+
+### Storage schema v2
+
+Opening a legacy database migrates the old JSON snapshot transactionally, retaining its revision and account/session tables. Back up the DB before upgrading. A failed migration rolls back; schema v2 cannot be opened safely with old backend versions. Employees, rooms, beds, reservations, stays, guests, facilities, schedule, bookings, maintenance and rotations are separate SQL tables. Foreign keys, unique occupied beds, unique employee reservations and unique active sport bookings are enforced by SQLite. Optional attributes, rotation documents and historical metadata remain JSON. Domain code still operates on complete snapshots and writes the affected state atomically by replacing entity rows; this is not yet a fully incremental ORM persistence model.

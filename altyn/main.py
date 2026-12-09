@@ -1,5 +1,6 @@
 """HTTP adapter for both clients. Provision credentials outside the repository."""
 import zipfile
+import sqlite3
 import os
 import secrets
 import time
@@ -25,6 +26,9 @@ bearer=HTTPBearer(auto_error=False)
 def store(): return Store()
 def state():
     return store().load()[1]
+@app.exception_handler(sqlite3.IntegrityError)
+async def integrity_error(request,exc):
+    return JSONResponse(status_code=409,content={"detail":"DATABASE_CONSTRAINT_VIOLATION"})
 @app.exception_handler(ValueError)
 async def bad_value(request,exc):
     return JSONResponse(status_code=409,content={"detail":str(exc)})

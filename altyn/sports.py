@@ -1,7 +1,7 @@
 """Sports domain: all mutations must run inside Store.edit."""
 from datetime import date, time, timedelta
 import secrets
-from . import core
+from . import core, residence
 
 ACTIVE={"booked","waitlist","attended"}
 
@@ -27,7 +27,8 @@ def eligibility(s,id,x,ignore=None):
     if p["camp"]!=x["camp"]: return "WRONG_CAMP"
     if pol["require_on_site"]:
         stay=s["stays"].get(id)
-        if not stay or stay["kind"]!="employee" or not (stay["start"]<=s["date"]<stay["end"] and stay["start"]<=on<stay["end"]):
+        present=residence.actual(s).get(id)
+        if not present or not stay or stay["kind"]!="employee" or not (stay["start"]<=s["date"]<stay["end"] and stay["start"]<=on<stay["end"]):
             return "NOT_ON_SITE_FOR_SESSION"
     if pol["outside_work"]:
         ranges=[(time(8),time(20))] if p["shift"]==core.DAY else [(time(0),time(8)),(time(20),time.max)]

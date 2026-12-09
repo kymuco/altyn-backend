@@ -1,0 +1,64 @@
+"""Physical residence is independent of modeled allocation and calendar."""
+from copy import deepcopy
+from . import core
+
+def actual(s):
+    # Legacy snapshots are initially treated as confirmed. Once initialized,
+    # planned changes cannot silently modify physical presence.
+    return s.get("actual_stays",s["stays"])
+
+def initialize(s):
+    if "actual_stays" not in s:
+        s["actual_stays"]=deepcopy(s["stays"])
+    return s["actual_stays"]
+
+def room_id(s,bed_id):
+    return s["beds"][bed_id]["room_id"]
+
+def residents(s,room):
+    return [x for x in actual(s).values() if room_id(s,x["bed_id"])==room]
+
+def physical_options(s,id,planned):
+    p=core.occupant(s,planned)
+    bed=s["beds"][planned["bed_id"]]
+    # Check the same rules against actual occupants, not the projected roster.
+    shadow={**s,"stays":actual(s)}
+    errors=core.reasons(shadow,p,bed,planned["kind"])
+    if errors: raise ValueError("PHYSICAL_CONFLICT: "+",".join(errors))
+
+def check_in(s,id):
+    current=actual(s).get(id)
+    planned=s["stays"].get(id)
+    if planned is None or not planned["start"]<=s["date"]<planned["end"]:
+        raise ValueError("NO_ACTIVE_ASSIGNMENT")
+    if current:
+        if current["bed_id"]==planned["bed_id"]: return False
+        raise ValueError("ALREADY_CHECKED_IN_USE_MOVE")
+    physical_options(s,id,planned)
+    initialize(s)[id]={**planned,"confirmed_on":s["date"]}
+    return True
+
+def check_out(s,id):
+    if id not in actual(s): return False
+    del initialize(s)[id]
+    return True
+
+def confirm_move(s,id):
+    current=actual(s).get(id); planned=s["stays"].get(id)
+    if not current or not planned or not planned["start"]<=s["date"]<planned["end"]:
+        raise ValueError("NO_ACTIVE_MOVE")
+    if current["bed_id"]==planned["bed_id"]: return False
+    physical_options(s,id,planned)
+    initialize(s)[id]={**current,"bed_id":planned["bed_id"],"moved_on":s["date"]}
+    return True
+
+def status(s,id):
+    planned=s["stays"].get(id); present=actual(s).get(id)
+    if present and planned and present["bed_id"]!=planned["bed_id"]: label="move_pending"
+    elif present and (not planned or planned["end"]<=s["date"]): label="checkout_pending"
+    elif present: label="checked_in"
+    elif planned: label="awaiting_checkin"
+    else: label="not_checked_in"
+    return {"status":label,"stay":present,"planned_stay":planned,
+            "room":s["rooms"][room_id(s,present["bed_id"])] if present else None,
+            "planned_room":s["rooms"][room_id(s,planned["bed_id"])] if planned else None}

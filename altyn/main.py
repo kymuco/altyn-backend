@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from openpyxl.utils.exceptions import InvalidFileException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from . import core, sports as sport_engine
+from . import core, sports as sport_engine, residence
 from .store import Store
 from .auth import Accounts
 
@@ -74,7 +74,7 @@ def event(s,action,**details):
 @app.get(P+"/overview")
 def overview(user=Depends(control)):
     rev,s=store().load()
-    return {"revision":rev,"date":s["date"],"camps":core.overview(s),"unresolved":s["unresolved"]}
+    return {"revision":rev,"date":s["date"],"camps":core.overview(s),"unresolved":s["unresolved"],"physical_occupied":len(residence.actual(s))}
 @app.get(P+"/camps")
 def camps(user=Depends(control)): return sorted({r["camp"] for r in state()["rooms"].values()})
 @app.get(P+"/buildings")
@@ -254,6 +254,7 @@ def preview(body:Plan,user=Depends(control)):
 @app.post(P+"/allocation/commit")
 def commit(body:Commit,user=Depends(admin)):
     with store().edit(body.revision) as s:
+        residence.initialize(s)
         planned,failures=core.preview(s,body.rotation_id)
         if failures and not body.accept_unresolved: raise ValueError("Unresolved conflicts require confirmation")
         violations=core.validate_state(planned)
@@ -267,6 +268,7 @@ class Move(BaseModel):
 @app.post(P+"/allocation/move")
 def move(body:Move,user=Depends(admin)):
     with store().edit() as s:
+        residence.initialize(s)
         core.move(s,body.employee_id,body.bed_id)
         event(s,"move",actor=user["username"],id=body.employee_id,bed_id=body.bed_id)
     return {"status":"ok"}
@@ -279,6 +281,7 @@ class Resolve(Move):
 @app.post(P+"/allocation/resolve")
 def resolve(body:Resolve,user=Depends(admin)):
     with store().edit(body.revision) as s:
+        residence.initialize(s)
         core.resolve_arrival(s,body.employee_id,body.bed_id)
         event(s,"allocation_resolve",actor=user["username"],id=body.employee_id,bed_id=body.bed_id)
     return {"status":"ok"}
@@ -304,10 +307,12 @@ class RepairCommit(RepairScenario):
 def simulate_repair(body:RepairScenario,user=Depends(control)):
     rev,s=store().load()
     _,result=core.repair_preview(s,body.room_id)
-    return {"revision":rev,**result}
+    return {"revision":rev,**result,"physical_residents":residence.residents(s,body.room_id)}
 @app.post(P+"/simulation/repair/commit")
 def commit_repair(body:RepairCommit,user=Depends(admin)):
     with store().edit(body.revision) as s:
+        if residence.residents(s,body.room_id): raise ValueError("ROOM_PHYSICALLY_OCCUPIED")
+        residence.initialize(s)
         planned,result=core.repair_preview(s,body.room_id)
         if not result["feasible"]: raise HTTPException(409,detail=result)
         s.clear();s.update(planned)
@@ -331,6 +336,7 @@ def calendar_preview(body:AdvanceDate,user=Depends(control)):
 @app.post(P+"/calendar/commit")
 def calendar_commit(body:AdvanceCommit,user=Depends(admin)):
     with store().edit(body.revision) as s:
+        residence.initialize(s)
         planned,timeline=guest_day_plan(s,body.until)
         failures=[e for row in timeline for e in row["conflicts"]]
         if failures and not body.accept_unresolved: raise ValueError("Unresolved conflicts require confirmation")
@@ -346,8 +352,31 @@ def validation(user=Depends(control)):
 @app.get(P+"/me/status")
 def me(user=Depends(worker)):
     s=state(); id=user["employee_id"]; p=s["employees"][id]
-    stay=s["stays"].get(id)
-    return {"employee":p,"status":"checked_in" if stay else "not_checked_in","stay":stay,"room":s["rooms"][s["beds"][stay["bed_id"]]["room_id"]] if stay else None}
+    return {"employee":p,**residence.status(s,id),"date":s["date"],"partner":s["employees"].get(p.get("partner"))}
+@app.get(P+"/occupancy/actual")
+def actual_occupancy(user=Depends(control)):
+    return list(residence.actual(state()).values())
+class ResidenceCommand(BaseModel):
+    person_id:str=Field(min_length=1,max_length=128)
+    revision:int
+@app.post(P+"/occupancy/check-in")
+def check_in(body:ResidenceCommand,user=Depends(admin)):
+    with store().edit(body.revision) as s:
+        if residence.check_in(s,body.person_id):
+            event(s,"check_in",actor=user["username"],id=body.person_id)
+        return residence.status(s,body.person_id)
+@app.post(P+"/occupancy/check-out")
+def check_out(body:ResidenceCommand,user=Depends(admin)):
+    with store().edit(body.revision) as s:
+        if residence.check_out(s,body.person_id):
+            event(s,"check_out",actor=user["username"],id=body.person_id)
+        return residence.status(s,body.person_id)
+@app.post(P+"/occupancy/confirm-move")
+def confirm_move(body:ResidenceCommand,user=Depends(admin)):
+    with store().edit(body.revision) as s:
+        if residence.confirm_move(s,body.person_id):
+            event(s,"confirm_move",actor=user["username"],id=body.person_id)
+        return residence.status(s,body.person_id)
 @app.get(P+"/sports/facilities")
 def facilities(user=Depends(auth)):
     s=state()
@@ -453,7 +482,7 @@ class RoomStatus(BaseModel):
 def room_status(id:str,body:RoomStatus,user=Depends(admin)):
     with store().edit() as s:
         r=s["rooms"][id]
-        if body.status=="на ремонте" and any(s["beds"][x["bed_id"]]["room_id"]==id for x in s["stays"].values()):
+        if body.status=="на ремонте" and (residence.residents(s,id) or any(s["beds"][x["bed_id"]]["room_id"]==id for x in s["stays"].values())):
             raise ValueError("ROOM_OCCUPIED")
         r["status"]=body.status
         event(s,"room_status",actor=user["username"],id=id,status=body.status)

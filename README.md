@@ -46,8 +46,7 @@ Deploy behind TLS; public internet exposure is not supported by this demo.
 
 ## Explicit limitations / open requirements
 
-This is an initial implementation, not acceptance-certified. A rotation commit
-updates the modeled occupancy (not a separate physical check-in workflow).
+This is an initial implementation, not acceptance-certified. Rotation commits update planned occupancy; physical presence is confirmed separately by an administrator.
 Guests are reconciled daily in modeled rotation previews and daily forecasts.
 Guest-only day advancement has preview/commit endpoints; future bookings
 are projected, not guaranteed reserved against arbitrary future edits. Manual
@@ -131,3 +130,7 @@ Opening a legacy database migrates the old JSON snapshot transactionally, retain
 ### CI acceptance fixture
 
 CI generates a tiny invented case archive with all seven CSV headers and two real-format XLSX rotations. It tests initial import, persistence, rotation application, guest reconciliation and reopening the database. A separate Docker job builds the image, seeds the generated archive, starts the API and checks readiness and OpenAPI. This is not a substitute for acceptance on the original 16-rotation case archive. No original case records are in the CI fixture.
+
+### Planned vs physical residence
+
+GET /occupancy remains the allocation plan; GET /occupancy/actual is the physically confirmed roster. POST /occupancy/check-in, /occupancy/check-out, /occupancy/confirm-move accept person_id and revision (from /overview). A planned rotation does not silently check people in or out. Legacy databases initialize physical presence from the current snapshot before their first planning mutation. Physical occupancy is stored as separate state metadata, not yet an independent normalized table. /me/status returns stay (physical), planned_stay, room, planned_room and checked_in, awaiting_checkin, checkout_pending, move_pending or not_checked_in. Check-in and confirmed moves reject occupied destination beds and incompatible roommates. To close a physically occupied room, first plan individual relocations and confirm the physical moves; closing a repair simulation cannot silently evict physical residents. Sports eligibility checks both actual presence and the planned stay. Actual confirmation uses the explicit modeled date, not real-time access control.

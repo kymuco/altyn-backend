@@ -34,8 +34,21 @@ jobs:
       - run: docker run --rm -v altyn-ci-data:/data -v /tmp/altyn-case.zip:/tmp/case.zip:ro altyn-ci python -m altyn.seed /tmp/case.zip
       - run: docker run -d --name altyn-ci-api -p 127.0.0.1:8000:8000 -v altyn-ci-data:/data altyn-ci
       - run: |
-          curl --retry 15 --retry-delay 1 --retry-connrefused --fail --silent http://127.0.0.1:8000/ready
-          curl --fail --silent http://127.0.0.1:8000/openapi.json > /tmp/altyn-openapi.json
+          ready=false
+          for attempt in $(seq 1 30); do
+            if curl --connect-timeout 2 --max-time 3 --fail --silent --show-error http://127.0.0.1:8000/ready; then
+              ready=true
+              break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' altyn-ci-api)" != true ]; then
+              docker logs altyn-ci-api
+              exit 1
+            fi
+            sleep 1
+          done
+          test "$ready" = true
+          curl --fail --silent --show-error http://127.0.0.1:8000/openapi.json > /tmp/altyn-openapi.json
+          python -c "import json; assert json.load(open('/tmp/altyn-openapi.json'))['paths']"
       - if: always()
         run: |
           docker logs altyn-ci-api || true

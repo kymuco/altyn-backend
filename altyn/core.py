@@ -410,6 +410,46 @@ def move(s,employee_id,bed_id):
     if errors: raise ValueError("INVALID_MOVE: "+str(errors[:5]))
     s.clear();s.update(candidate)
 
+def repair_preview(source,room_id):
+    """Pure, conservative evacuation of one room; never modify the source."""
+    room=source["rooms"][room_id]
+    if room["status"]!="работает": raise ValueError("ROOM_ALREADY_UNAVAILABLE")
+    s=deepcopy(source)
+    closed_beds={id for id,b in s["beds"].items() if b["room_id"]==room_id}
+    residents=sorted((x for x in s["stays"].values() if x["bed_id"] in closed_beds),key=lambda x:x["id"])
+    moves=[]; conflicts=[]
+    for stay in residents:
+        id=stay["id"]; p=occupant(s,stay)
+        try:
+            if stay["kind"]=="employee":
+                _,_,options=employee_alternatives(s,p)
+            else:
+                options,_=placement_options(s,p,stay["kind"])
+        except ValueError as exc:
+            conflicts.append({"id":id,"reason":str(exc)})
+            continue
+        options=[bed for bed in options if bed not in closed_beds]
+        moved=False
+        for bed in options:
+            try:
+                move(s,id,bed)
+            except ValueError:
+                continue
+            moves.append({"id":id,"from_bed":stay["bed_id"],"to_bed":bed,"kind":stay["kind"]})
+            moved=True
+            break
+        if not moved:
+            conflicts.append({"id":id,"reason":"NO_EVACUATION_BED"})
+    # Do not expose a partially evacuated state as a committable plan.
+    if not conflicts:
+        s["rooms"][room_id]["status"]="на ремонте"
+        conflicts.extend(validate_state(s))
+    feasible=not conflicts
+    result={"room_id":room_id,"feasible":feasible,"moves":moves,"conflicts":conflicts,
+            "before":overview(source),"after":overview(s) if feasible else None,
+            "remaining_fixed_reservations":[{"bed_id":id,"employees":s["beds"][id]["reserved"]} for id in sorted(closed_beds) if s["beds"][id]["reserved"]]}
+    return (s if feasible else deepcopy(source)),result
+
 def overview(s):
     rows=[]
     for camp in sorted({r["camp"] for r in s["rooms"].values()}):

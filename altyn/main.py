@@ -160,6 +160,23 @@ def daily_forecast(until:date,user=Depends(control)):
     s=state()
     _,timeline=core.advance(s,until.isoformat())
     return {"from":s["date"],"until":until.isoformat(),"days":timeline}
+class RepairScenario(BaseModel):
+    room_id:str
+class RepairCommit(RepairScenario):
+    revision:int
+@app.post(P+"/simulation/repair")
+def simulate_repair(body:RepairScenario,user=Depends(control)):
+    rev,s=store().load()
+    _,result=core.repair_preview(s,body.room_id)
+    return {"revision":rev,**result}
+@app.post(P+"/simulation/repair/commit")
+def commit_repair(body:RepairCommit,user=Depends(admin)):
+    with store().edit(body.revision) as s:
+        planned,result=core.repair_preview(s,body.room_id)
+        if not result["feasible"]: raise HTTPException(409,detail=result)
+        s.clear();s.update(planned)
+        event(s,"repair_evacuation",room_id=body.room_id,moves=result["moves"])
+    return result
 @app.get(P+"/validation")
 def validation(user=Depends(control)):
     errors=core.validate_state(state())

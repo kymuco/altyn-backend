@@ -48,7 +48,7 @@ movement can rebind a fixed pair to a compatible vacant unreserved bed.
 Automatic allocation keeps a valid fixed bed; if unavailable, it may rebind both partners to a compatible free unreserved bed without moving another resident. Global optimization remains open. Building specialization beyond gender, guest and L1/L2 is
 not enforced pending confirmation. Existing dataset inconsistencies need explicit
 reporting. No full CRUD for employees, shifts, reservations or sport schedules yet.
-No repair assignee workflow, what-if repair simulation, per-camp admin permissions,
+No repair assignee workflow, per-camp admin permissions,
 production authentication, durable sessions, HTTPS deployment or frontend yet.
 Audit is basic; not immutable and does not capture every operation.
 The model uses date intervals with exclusive checkout day. Initial date is the
@@ -76,3 +76,13 @@ The original archive is never uploaded by CI. Daily forecasts are pure simulatio
 ### Resolve failed arrivals
 
 GET /api/v1/allocation/conflicts/{employee_id}/options returns compatible bed IDs and revision for an active failed arrival. POST /api/v1/allocation/resolve with employee_id, bed_id, revision commits a validated placement. Historical conflicts remain in the audit data with resolved=true. Expired or departed arrivals cannot be resolved. A partner already in residence blocks reassignment; no other resident is evicted.
+
+### Repair scenario
+
+POST /api/v1/simulation/repair with room_id previews evacuation of an occupied room.
+It returns revision, feasible, proposed moves, conflicts, capacity before/after,
+and remaining fixed reservations. POST /api/v1/simulation/repair/commit with
+room_id and revision recalculates and atomically applies a feasible plan. No
+partial plan is committed. An absent pair may retain its reservation in the
+closed room until the next allocation; the preview exposes this risk. The
+algorithm is conservative and greedy, not proof of global infeasibility.

@@ -89,3 +89,17 @@ def camp_summary(s):
             unallocated_free=sum(b["available"] for b in in_camp),
         )
     return rows
+
+def reconcile(s,check_out_ids,check_in_ids):
+    """Confirm a batch against the plan; stage all changes before publication."""
+    if len(set(check_out_ids))!=len(check_out_ids) or len(set(check_in_ids))!=len(check_in_ids):
+        raise ValueError("DUPLICATE_PERSON")
+    candidate=deepcopy(s)
+    for id in check_out_ids:
+        if id not in actual(candidate): raise ValueError("NOT_PHYSICALLY_PRESENT")
+        check_out(candidate,id)
+    for id in check_in_ids:
+        if id in actual(candidate): raise ValueError("ALREADY_PHYSICALLY_PRESENT")
+        check_in(candidate,id)
+    s.clear();s.update(candidate)
+    return {"checked_out":len(check_out_ids),"checked_in":len(check_in_ids)}

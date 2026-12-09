@@ -408,6 +408,17 @@ def confirm_move(body:ResidenceCommand,user=Depends(admin)):
         if residence.confirm_move(s,body.person_id):
             event(s,"confirm_move",actor=user["username"],id=body.person_id)
         return residence.status(s,body.person_id)
+class ResidenceBatch(BaseModel):
+    revision:int=Field(ge=0)
+    check_out:list[str]=Field(default_factory=list,max_length=2000)
+    check_in:list[str]=Field(default_factory=list,max_length=2000)
+@app.post(P+"/occupancy/reconcile")
+def reconcile(body:ResidenceBatch,user=Depends(admin)):
+    with store().edit(body.revision) as s:
+        result=residence.reconcile(s,body.check_out,body.check_in)
+        if body.check_out or body.check_in:
+            event(s,"residence_reconcile",actor=user["username"],check_out=body.check_out,check_in=body.check_in)
+        return {**result,"revision":body.revision+int(bool(body.check_out or body.check_in))}
 @app.get(P+"/sports/facilities")
 def facilities(user=Depends(auth)):
     s=state()

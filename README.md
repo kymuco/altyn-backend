@@ -156,3 +156,13 @@ HTTP login is limited to five attempts per exact username and thirty per ASGI pe
 ### Acceptance review corrections
 
 Initial snapshot import recognizes exactly one occupancy CSV named заселение_на_DD.MM.YYYY.csv or заселение_на_YYYY-MM-DD.csv; the date is derived from the name rather than fixed to December 10. The original naming remains supported. The independent planned-state check rejects simultaneous active shift partners and active partners without a shared reservation. Physical check-in and confirmed moves also reject a partner who is still physically present, even on another bed. GET /beds and GET /rooms/{id} include planned_stay and actual_stay; the old stay field is a planned alias. available requires no planned or actual occupant, no reservation, and an operational room. GET /overview camps include planned_occupied, planned_free, physical_occupied, physical_free and unallocated_free; legacy occupied/free are planned aliases. Physical free means usable beds without a physical occupant, not necessarily available for allocation. Forecasts continue to report modeled capacity. The actual roster is still metadata rather than a normalized constrained SQL table.
+
+### Final acceptance through HTTP
+
+POST /api/v1/occupancy/reconcile with revision, check_out (person ID list) and check_in (person ID list) confirms a batch atomically: all departures first, then arrivals; an invalid action rolls back the entire batch. A stale revision is rejected. The caller must confirm actual presence; the planning engine never performs this automatically.
+
+Run strict daily acceptance locally, without uploading the source archive:
+
+    python -m altyn.acceptance "Материалы_Разработка_продукта.zip" --rest
+
+This runs production HTTP routes through ASGI TestClient, with a temporary isolated SQLite DB and a generated local account. It validates the planned roster against the input HR lists and guest intervals and the physical roster against the explicitly confirmed plan. It simulates punctual arrivals/departures, including dates between rotations. Only counts are printed; conflicts, roster mismatches or violations fail the run. For the core-only runner use --strict to also fail on allocation conflicts; the legacy default only fails on rule violations. The generated fixture is exercised in CI. This is not a network/client UI acceptance or a production deployment certificate.

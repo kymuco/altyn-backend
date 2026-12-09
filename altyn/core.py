@@ -172,23 +172,118 @@ def reasons(s, p, b, kind="employee", context=None):
     if b["id"] in occupied: out.append("BED_OCCUPIED")
     return sorted(set(out))
 
-def assign(s,p,kind):
-    options=[]; rejected={}
+def placement_options(s,p,kind):
     context=rule_context(s,p)
+    allowed=[]; rejected={}
     for b in s["beds"].values():
         errors=reasons(s,p,b,kind,context)
-        if not errors:
-            options.append(b)
+        if not errors: allowed.append(b["id"])
         else:
             for e in errors: rejected[e]=rejected.get(e,0)+1
-    if not options:
-        return dict(id=p["id"], kind=kind, reason="NO_FEASIBLE_BED", rejected=rejected)
-    b=min(options,key=lambda b:(p["id"] not in b["reserved"],b["id"]))
-    s["stays"][p["id"]]=dict(id=p["id"],bed_id=b["id"],kind=kind,start=p["start"],end=p["end"])
-    if kind=="employee" and not b["reserved"]:
-        b["reserved"]=[p["id"]]
-        if p.get("partner") in s["employees"]: b["reserved"].append(p["partner"])
-    return None
+    return sorted(allowed),rejected
+
+def pair_context(s,p):
+    """Return a copy with only this pair's reservation released, never its occupants."""
+    id=p["id"]; partner=p.get("partner")
+    pair=[id]
+    if partner:
+        other=s["employees"].get(partner)
+        if not other or other.get("partner")!=id or partner==id:
+            raise ValueError("PARTNER_RESERVATION_MISMATCH")
+        if any(other[k]!=p[k] for k in ("camp","shift","sex")):
+            raise ValueError("PARTNER_PROFILE_CONFLICT")
+        if partner in s["stays"]: raise ValueError("PARTNER_OCCUPIED")
+        pair.append(partner)
+    fixed=[b for b in s["beds"].values() if set(b["reserved"]) & set(pair)]
+    if len(fixed)>1 or (fixed and set(fixed[0]["reserved"])!=set(pair)):
+        raise ValueError("PARTNER_RESERVATION_MISMATCH")
+    if fixed and any(st["bed_id"]==fixed[0]["id"] and st["id"]!=id for st in s["stays"].values()):
+        raise ValueError("FIXED_BED_OCCUPIED")
+    candidate=deepcopy(s)
+    if fixed: candidate["beds"][fixed[0]["id"]]["reserved"]=[]
+    return candidate,pair
+
+def employee_alternatives(s,p):
+    candidate,pair=pair_context(s,p)
+    available=set(candidate["beds"])
+    for id in pair:
+        allowed,_=placement_options(candidate,candidate["employees"][id],"employee")
+        available.intersection_update(allowed)
+    return candidate,pair,sorted(available)
+
+def place(s,p,kind,bed_id):
+    s["stays"][p["id"]]=dict(id=p["id"],bed_id=bed_id,kind=kind,start=p["start"],end=p["end"])
+
+def assign(s,p,kind):
+    allowed,rejected=placement_options(s,p,kind)
+    if kind=="employee":
+        # Fast path for a valid existing reservation and compatible partner.
+        partner=p.get("partner")
+        existing=[id for id in allowed if p["id"] in s["beds"][id]["reserved"]]
+        if existing:
+            bed=s["beds"][existing[0]]
+            expected={p["id"]} | ({partner} if partner else set())
+            other=s["employees"].get(partner) if partner else None
+            if set(bed["reserved"])==expected and (not partner or (
+                other and other.get("partner")==p["id"] and partner not in s["stays"]
+                and all(other[k]==p[k] for k in ("camp","shift","sex"))
+                and not reasons(s,other,bed,"employee"))):
+                place(s,p,kind,bed["id"])
+                return None
+        try:
+            candidate,pair,alternatives=employee_alternatives(s,p)
+        except ValueError as exc:
+            return dict(id=p["id"],kind=kind,reason="NO_FEASIBLE_BED",rejected=rejected,blocked_by=str(exc))
+        preferred=[id for id in allowed if id in alternatives and p["id"] in s["beds"][id]["reserved"]]
+        options=preferred or alternatives
+        if options:
+            bed_id=options[0]
+            candidate["beds"][bed_id]["reserved"]=pair
+            place(candidate,p,kind,bed_id)
+            s.clear();s.update(candidate)
+            return None
+    elif allowed:
+        place(s,p,kind,allowed[0])
+        return None
+    return dict(id=p["id"],kind=kind,reason="NO_FEASIBLE_BED",rejected=rejected)
+
+def pending_arrival(s,id):
+    """Only a currently active, applied, failed HR arrival may be resolved."""
+    if id in s["stays"]: raise ValueError("ALREADY_OCCUPIED")
+    for on in sorted(s["applied"],reverse=True):
+        r=s["rotations"][on]
+        p=next((p for p in r["arrivals"] if p["id"]==id),None)
+        if p:
+            if not p["start"]<=s["date"]<p["end"]: break
+            if not any(x.get("id")==id and x.get("date")==on and x.get("reason")=="NO_FEASIBLE_BED" and x.get("kind")=="employee" for x in s["unresolved"]):
+                break
+            current=s["employees"][id]
+            if any(current[k]!=p[k] for k in ("camp","sex","shift")):
+                raise ValueError("HR_PROFILE_CONFLICT")
+            return {**current,"start":p["start"],"end":p["end"]}
+        if any(p["id"]==id for p in r["departures"]): break
+    raise ValueError("NO_ACTIVE_FAILED_ARRIVAL")
+
+def resolution_options(s,id):
+    p=pending_arrival(s,id)
+    try:
+        _,_,alternatives=employee_alternatives(s,p)
+        return {"employee_id":id,"beds":alternatives,"blocked_by":None}
+    except ValueError as exc:
+        return {"employee_id":id,"beds":[],"blocked_by":str(exc)}
+
+def resolve_arrival(s,id,bed_id):
+    p=pending_arrival(s,id)
+    candidate,pair,alternatives=employee_alternatives(s,p)
+    if bed_id not in alternatives: raise ValueError("INCOMPATIBLE_BED")
+    candidate["beds"][bed_id]["reserved"]=pair
+    place(candidate,p,"employee",bed_id)
+    for conflict in candidate["unresolved"]:
+        if conflict.get("id")==id and conflict.get("date")==p["start"] and conflict.get("reason")=="NO_FEASIBLE_BED":
+            conflict["resolved"]=True
+    errors=validate_state(candidate)
+    if errors: raise ValueError("INVALID_RESOLUTION: "+str(errors[:5]))
+    s.clear();s.update(candidate)
 
 def validate_state(s):
     """Independently check invariants; conflicts are not themselves violations."""

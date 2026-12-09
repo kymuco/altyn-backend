@@ -134,6 +134,18 @@ def move(body:Move,user=Depends(admin)):
         core.move(s,body.employee_id,body.bed_id)
         event(s,"move",id=body.employee_id,bed_id=body.bed_id)
     return {"status":"ok"}
+@app.get(P+"/allocation/conflicts/{employee_id}/options")
+def conflict_options(employee_id:str,user=Depends(control)):
+    rev,s=store().load()
+    return {"revision":rev,**core.resolution_options(s,employee_id)}
+class Resolve(Move):
+    revision:int
+@app.post(P+"/allocation/resolve")
+def resolve(body:Resolve,user=Depends(admin)):
+    with store().edit(body.revision) as s:
+        core.resolve_arrival(s,body.employee_id,body.bed_id)
+        event(s,"allocation_resolve",id=body.employee_id,bed_id=body.bed_id)
+    return {"status":"ok"}
 @app.get(P+"/forecast")
 def forecast(user=Depends(control)):
     s=state()

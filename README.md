@@ -45,7 +45,7 @@ Guests are reconciled daily in modeled rotation previews and daily forecasts.
 Guest-only day advancement is not committed separately yet; future bookings
 are projected, not guaranteed reserved against arbitrary future edits. Manual
 movement can rebind a fixed pair to a compatible vacant unreserved bed.
-Automatic global optimization and automatic relocation of fixed pairs remain open. Building specialization beyond gender, guest and L1/L2 is
+Automatic allocation keeps a valid fixed bed; if unavailable, it may rebind both partners to a compatible free unreserved bed without moving another resident. Global optimization remains open. Building specialization beyond gender, guest and L1/L2 is
 not enforced pending confirmation. Existing dataset inconsistencies need explicit
 reporting. No full CRUD for employees, shifts, reservations or sport schedules yet.
 No repair assignee workflow, what-if repair simulation, per-camp admin permissions,
@@ -72,3 +72,7 @@ accept_unresolved=true if there are conflicts. Preview never mutates the DB.
 Prints only counts and rule violations by type; exits nonzero on rule violations.
 Unallocated people are reported separately (not silently forced into invalid beds).
 The original archive is never uploaded by CI. Daily forecasts are pure simulations.
+
+### Resolve failed arrivals
+
+GET /api/v1/allocation/conflicts/{employee_id}/options returns compatible bed IDs and revision for an active failed arrival. POST /api/v1/allocation/resolve with employee_id, bed_id, revision commits a validated placement. Historical conflicts remain in the audit data with resolved=true. Expired or departed arrivals cannot be resolved. A partner already in residence blocks reassignment; no other resident is evicted.

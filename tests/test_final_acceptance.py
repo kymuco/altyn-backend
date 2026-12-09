@@ -49,6 +49,7 @@ class FinalAcceptanceTests(unittest.TestCase):
             path=Path(t)/"case.zip";make_archive(path)
             report=acceptance.run_rest(path)
             self.assertTrue(report["passed"],report)
+            self.assertEqual(report.get("imported_rotations"),2)
             self.assertEqual(report["rotations"],2)
             self.assertEqual(report["days"],17)
             self.assertEqual(report["conflict_total"],0)

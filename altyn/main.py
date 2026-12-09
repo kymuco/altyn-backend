@@ -20,7 +20,7 @@ P="/api/v1"
 origins=[x.strip() for x in os.getenv("ALTYN_CORS_ORIGINS","").split(",") if x.strip()]
 if origins:
     if "*" in origins: raise RuntimeError("Configure explicit CORS origins")
-    app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=["GET","POST","PATCH","DELETE"],allow_headers=["Authorization","Content-Type"])
+    app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=["GET","POST","PUT","PATCH","DELETE"],allow_headers=["Authorization","Content-Type"])
 bearer=HTTPBearer(auto_error=False)
 def store(): return Store()
 def state():
@@ -80,6 +80,39 @@ def employees(camp:str|None=None,user=Depends(control)):
     return [p for p in state()["employees"].values() if not camp or p["camp"]==camp]
 @app.get(P+"/employees/{id}")
 def employee(id:str,user=Depends(control)): return state()["employees"][id]
+class EmployeeCreate(BaseModel):
+    id:str=Field(min_length=1,max_length=64,pattern=r"^[A-Za-z0-9_-]+$")
+    name:str=Field(min_length=1,max_length=200)
+    sex:Literal["М","Ж"]
+    department:str=Field(min_length=1,max_length=200)
+    position:str=Field(min_length=1,max_length=200)
+    camp:Literal["Пионерский лагерь","Лагерь 2700"]
+    shift:Literal["Дневная","Ночная"]
+    category:str=Field(default="",max_length=100)
+    group:str=Field(default="",max_length=100)
+class EmployeeEdit(BaseModel):
+    name:str|None=Field(default=None,min_length=1,max_length=200)
+    department:str|None=Field(default=None,min_length=1,max_length=200)
+    position:str|None=Field(default=None,min_length=1,max_length=200)
+    category:str|None=Field(default=None,max_length=100)
+    group:str|None=Field(default=None,max_length=100)
+@app.post(P+"/employees",status_code=201)
+def create_employee(body:EmployeeCreate,user=Depends(admin)):
+    with store().edit() as s:
+        if body.id in s["employees"] or body.id in s["guests"]: raise ValueError("DUPLICATE_ID")
+        p={**body.model_dump(),"partner":""}
+        s["employees"][body.id]=p
+        event(s,"employee_create",actor=user["username"],id=body.id)
+    return p
+@app.patch(P+"/employees/{id}")
+def edit_employee(id:str,body:EmployeeEdit,user=Depends(admin)):
+    with store().edit() as s:
+        p=s["employees"][id]
+        updates=body.model_dump(exclude_none=True)
+        if any(p.get(k)!=v for k,v in updates.items()):
+            p.update(updates)
+            event(s,"employee_update",actor=user["username"],id=id,fields=sorted(updates))
+    return p
 @app.get(P+"/rooms")
 def rooms(camp:str|None=None,building:str|None=None,user=Depends(control)):
     return [r for r in state()["rooms"].values() if (not camp or r["camp"]==camp) and (not building or r["building"]==building)]
@@ -97,6 +130,52 @@ def beds(user=Depends(control)):
 def occupancy(user=Depends(control)): return list(state()["stays"].values())
 @app.get(P+"/guest-bookings")
 def guests(user=Depends(control)): return list(state()["guests"].values())
+class GuestCreate(BaseModel):
+    id:str=Field(min_length=1,max_length=64,pattern=r"^[A-Za-z0-9_-]+$")
+    name:str=Field(min_length=1,max_length=200)
+    sex:Literal["М","Ж"]
+    organization:str=Field(min_length=1,max_length=200)
+    purpose:str=Field(min_length=1,max_length=500)
+    start:date
+    end:date
+class GuestEdit(BaseModel):
+    name:str|None=Field(default=None,min_length=1,max_length=200)
+    organization:str|None=Field(default=None,min_length=1,max_length=200)
+    purpose:str|None=Field(default=None,min_length=1,max_length=500)
+    sex:Literal["М","Ж"]|None=None
+    start:date|None=None
+    end:date|None=None
+def validate_guest(s,g):
+    if g["start"]<=s["date"] or g["end"]<=g["start"]:
+        raise ValueError("GUEST_INTERVAL_MUST_BE_FUTURE")
+@app.post(P+"/guest-bookings",status_code=201)
+def create_guest(body:GuestCreate,user=Depends(admin)):
+    with store().edit() as s:
+        if body.id in s["guests"] or body.id in s["employees"]: raise ValueError("DUPLICATE_ID")
+        g={**body.model_dump(mode="json"),"camp":core.PIONEER}
+        validate_guest(s,g)
+        s["guests"][body.id]=g
+        event(s,"guest_create",actor=user["username"],id=body.id)
+    return g
+@app.patch(P+"/guest-bookings/{id}")
+def update_guest(id:str,body:GuestEdit,user=Depends(admin)):
+    with store().edit() as s:
+        original=s["guests"][id]
+        if original["start"]<=s["date"] or id in s["stays"]: raise ValueError("GUEST_ALREADY_STARTED")
+        updated={**original,**body.model_dump(mode="json",exclude_none=True)}
+        validate_guest(s,updated)
+        if updated!=original:
+            s["guests"][id]=updated
+            event(s,"guest_update",actor=user["username"],id=id)
+    return updated
+@app.delete(P+"/guest-bookings/{id}")
+def delete_guest(id:str,user=Depends(admin)):
+    with store().edit() as s:
+        g=s["guests"][id]
+        if g["start"]<=s["date"] or id in s["stays"]: raise ValueError("GUEST_ALREADY_STARTED")
+        del s["guests"][id]
+        event(s,"guest_cancel",actor=user["username"],id=id)
+    return {"status":"cancelled"}
 @app.get(P+"/rotations")
 def rotations(user=Depends(control)):
     s=state()
@@ -119,6 +198,45 @@ async def upload(file:UploadFile=File(...),user=Depends(admin)):
         s["rotations"][r["date"]]=r
         event(s,"rotation_import",actor=user["username"],id=r["date"])
     return {"id":r["date"],"duplicate":False}
+class RotationStay(BaseModel):
+    employee_id:str
+    start:date
+    end:date
+class RotationCreate(BaseModel):
+    date:date
+    arrivals:list[RotationStay]=Field(default_factory=list,max_length=2000)
+    departures:list[RotationStay]=Field(default_factory=list,max_length=2000)
+def normalized_rotation(s,body):
+    on=body.date.isoformat()
+    if on<=s["date"]: raise ValueError("ROTATION_NOT_FUTURE")
+    if not body.arrivals and not body.departures: raise ValueError("EMPTY_ROTATION")
+    out={"date":on}
+    for key in ("arrivals","departures"):
+        rows=getattr(body,key)
+        if len({r.employee_id for r in rows})!=len(rows): raise ValueError("DUPLICATE_EMPLOYEE")
+        out[key]=[]
+        for r in rows:
+            start,end=r.start.isoformat(),r.end.isoformat()
+            if start>=end or (start if key=="arrivals" else end)!=on: raise ValueError("INVALID_ROTATION_INTERVAL")
+            out[key].append({**s["employees"][r.employee_id],"start":start,"end":end})
+    return out
+@app.post(P+"/rotations",status_code=201)
+def create_rotation(body:RotationCreate,user=Depends(admin)):
+    with store().edit() as s:
+        r=normalized_rotation(s,body)
+        if r["date"] in s["rotations"]: raise ValueError("ROTATION_EXISTS")
+        s["rotations"][r["date"]]=r
+        event(s,"rotation_create",actor=user["username"],id=r["date"])
+    return r
+@app.put(P+"/rotations/{id}")
+def update_rotation(id:str,body:RotationCreate,user=Depends(admin)):
+    with store().edit() as s:
+        s["rotations"][id]
+        if id in s["applied"] or id!=body.date.isoformat(): raise ValueError("ROTATION_IMMUTABLE")
+        r=normalized_rotation(s,body)
+        s["rotations"][id]=r
+        event(s,"rotation_update",actor=user["username"],id=id)
+    return r
 class Plan(BaseModel):
     rotation_id:str
 class Commit(Plan):
@@ -191,6 +309,32 @@ def commit_repair(body:RepairCommit,user=Depends(admin)):
         s.clear();s.update(planned)
         event(s,"repair_evacuation",actor=user["username"],room_id=body.room_id,moves=result["moves"])
     return result
+class AdvanceDate(BaseModel):
+    until:date
+class AdvanceCommit(AdvanceDate):
+    revision:int
+    accept_unresolved:bool=False
+def guest_day_plan(s,until):
+    on=until.isoformat()
+    if any(s["date"]<d<=on and d not in s["applied"] for d in s["rotations"]):
+        raise ValueError("PENDING_ROTATION_REQUIRES_ALLOCATION")
+    return core.advance(s,on)
+@app.post(P+"/calendar/preview")
+def calendar_preview(body:AdvanceDate,user=Depends(control)):
+    rev,s=store().load()
+    _,timeline=guest_day_plan(s,body.until)
+    return {"revision":rev,"days":timeline}
+@app.post(P+"/calendar/commit")
+def calendar_commit(body:AdvanceCommit,user=Depends(admin)):
+    with store().edit(body.revision) as s:
+        planned,timeline=guest_day_plan(s,body.until)
+        failures=[e for row in timeline for e in row["conflicts"]]
+        if failures and not body.accept_unresolved: raise ValueError("Unresolved conflicts require confirmation")
+        violations=core.validate_state(planned)
+        if violations: raise ValueError("PLAN_VIOLATES_RULES: "+str(violations[:5]))
+        s.clear();s.update(planned)
+        event(s,"calendar_advance",actor=user["username"],date=s["date"])
+    return {"date":body.until.isoformat(),"conflicts":failures}
 @app.get(P+"/validation")
 def validation(user=Depends(control)):
     errors=core.validate_state(state())

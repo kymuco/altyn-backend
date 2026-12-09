@@ -49,12 +49,12 @@ Deploy behind TLS; public internet exposure is not supported by this demo.
 This is an initial implementation, not acceptance-certified. A rotation commit
 updates the modeled occupancy (not a separate physical check-in workflow).
 Guests are reconciled daily in modeled rotation previews and daily forecasts.
-Guest-only day advancement is not committed separately yet; future bookings
+Guest-only day advancement has preview/commit endpoints; future bookings
 are projected, not guaranteed reserved against arbitrary future edits. Manual
 movement can rebind a fixed pair to a compatible vacant unreserved bed.
 Automatic allocation keeps a valid fixed bed; if unavailable, it may rebind both partners to a compatible free unreserved bed without moving another resident. Global optimization remains open. Building specialization beyond gender, guest and L1/L2 is
 not enforced pending confirmation. Existing dataset inconsistencies need explicit
-reporting. No full CRUD for employees, shifts, reservations or sport schedules yet.
+reporting. Employee creation and descriptive edits, manual rotation creation/editing and future guest booking create/edit/cancel are supported. Changing employee allocation-critical fields or shift partners, deleting employees, and editing sports schedules remain open.
 No repair assignee workflow, per-camp admin permissions,
 external identity integration, login rate limiting, HTTPS deployment or frontend yet.
 Audit records actors for existing domain mutations, but is not immutable and does not cover authentication activity.
@@ -93,3 +93,10 @@ room_id and revision recalculates and atomically applies a feasible plan. No
 partial plan is committed. An absent pair may retain its reservation in the
 closed room until the next allocation; the preview exposes this risk. The
 algorithm is conservative and greedy, not proof of global infeasibility.
+
+### Administrative operations without Excel
+
+- POST /employees: create a new employee without a shift partner; PATCH /employees/{id}: change descriptive data only. Camp, sex, shift, partner and identifiers cannot be edited casually.
+- POST /rotations, PUT /rotations/{date}: create or replace a future rotation, with date and arrays of arrivals/departures containing employee_id, start, end. Register unknown employees first. Applied rotations are immutable.
+- POST /guest-bookings, PATCH /guest-bookings/{id}, DELETE /guest-bookings/{id}: manage future guest reservations in the Pioneer camp. Started reservations are immutable in this API. Creation is a request for accommodation, not a guarantee of a free bed.
+- POST /calendar/preview with until, POST /calendar/commit with until, revision, accept_unresolved: advance guest occupancy on days without a pending HR rotation. Cannot bypass a rotation. The modeled date is advanced explicitly by an administrator, not automatically by the wall clock.

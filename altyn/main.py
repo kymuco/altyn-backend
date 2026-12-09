@@ -6,7 +6,7 @@ import secrets
 import time
 from datetime import date
 from typing import Literal
-from fastapi import FastAPI, Depends, HTTPException, UploadFile, File
+from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from openpyxl.utils.exceptions import InvalidFileException
@@ -47,9 +47,23 @@ def health(): return {"status":"ok"}
 def ready():
     store().load()
     return {"status":"ready"}
-@app.post(P+"/auth/login")
-def login(body:Login):
-    result=Accounts(store()).login(body.username,body.password)
+class LoginResult(BaseModel):
+    access_token:str
+    token_type:Literal["bearer"]
+    role:Literal["admin","manager","worker","master","instructor"]
+    expires_in:int
+class ErrorDetail(BaseModel):
+    detail:str
+@app.post(P+"/auth/login",response_model=LoginResult,responses={
+    401:{"model":ErrorDetail,"description":"Invalid credentials"},
+    429:{"model":ErrorDetail,"description":"Login attempt limit reached","headers":{"Retry-After":{"description":"Seconds until the next attempt","schema":{"type":"integer"}}}}
+})
+def login(body:Login,request:Request):
+    accounts=Accounts(store())
+    peer=request.client.host if request.client else "unknown"
+    retry=accounts.admit_login(body.username,peer)
+    if retry: raise HTTPException(429,"LOGIN_RATE_LIMIT",headers={"Retry-After":str(retry)})
+    result=accounts.login(body.username,body.password)
     if not result: raise HTTPException(401,"Invalid credentials",headers={"WWW-Authenticate":"Bearer"})
     return result
 def auth(credentials:HTTPAuthorizationCredentials|None=Depends(bearer)):

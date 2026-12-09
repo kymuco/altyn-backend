@@ -3,12 +3,16 @@ import hashlib
 import hmac
 import secrets
 import time
+import math
 from contextlib import closing
 from .store import Store
 
 ROLES=("admin","manager","worker","master","instructor")
 ITERATIONS=600_000
 SESSION_TTL=12*60*60
+LOGIN_WINDOW=60
+LOGIN_ACCOUNT_LIMIT=5
+LOGIN_PEER_LIMIT=30
 def _derive(password,salt):
     return hashlib.pbkdf2_hmac("sha256",password.encode(),salt,ITERATIONS)
 def _token_hash(token):
@@ -24,6 +28,9 @@ class Accounts:
             db.execute("""CREATE TABLE IF NOT EXISTS sessions (
                 token_hash TEXT PRIMARY KEY, username TEXT NOT NULL, expires REAL NOT NULL)""")
             db.execute("CREATE INDEX IF NOT EXISTS sessions_user ON sessions(username)")
+            db.execute("""CREATE TABLE IF NOT EXISTS login_admission (
+                key TEXT PRIMARY KEY, count INTEGER NOT NULL, expires REAL NOT NULL)""")
+            db.execute("CREATE INDEX IF NOT EXISTS login_admission_expires ON login_admission(expires)")
     def provision(self,username,password,role,employee_id=None):
         if not username or len(username)>128 or username.strip()!=username:
             raise ValueError("INVALID_USERNAME")
@@ -42,6 +49,28 @@ class Accounts:
         with closing(self.store.connect()) as db:
             rows=db.execute("SELECT username FROM accounts WHERE role=? ORDER BY username",(role,)).fetchall()
         return [row[0] for row in rows]
+    def admit_login(self,username,peer):
+        """Reserve an attempt before expensive password derivation.
+        Return seconds to retry, or zero when admitted. No raw identifiers stored.
+        """
+        keys=(("u:"+_token_hash(username),LOGIN_ACCOUNT_LIMIT),
+              ("p:"+_token_hash(peer),LOGIN_PEER_LIMIT))
+        with closing(self.store.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            now=time.time()
+            db.execute("DELETE FROM login_admission WHERE expires<=?",(now,))
+            rows=[]
+            for key,limit in keys:
+                row=db.execute("SELECT count,expires FROM login_admission WHERE key=?",(key,)).fetchone()
+                rows.append((key,limit,row))
+            blocked=[row[1]-now for _,limit,row in rows if row and row[0]>=limit]
+            if blocked: return max(1,math.ceil(max(blocked)))
+            for key,_,row in rows:
+                if row:
+                    db.execute("UPDATE login_admission SET count=count+1 WHERE key=?",(key,))
+                else:
+                    db.execute("INSERT INTO login_admission VALUES(?,?,?)",(key,1,now+LOGIN_WINDOW))
+        return 0
     def login(self,username,password):
         with closing(self.store.connect()) as db:
             row=db.execute("SELECT salt,digest,role FROM accounts WHERE username=?",(username,)).fetchone()

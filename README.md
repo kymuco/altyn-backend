@@ -55,7 +55,7 @@ Automatic allocation keeps a valid fixed bed; if unavailable, it may rebind both
 not enforced pending confirmation. Existing dataset inconsistencies need explicit
 reporting. Employee creation and descriptive edits, manual rotation creation/editing and future guest booking create/edit/cancel are supported. Changing employee allocation-critical fields, deleting employees, and editing sports schedules remain open. Explicit link/unlink operations manage compatible shift partners.
 No per-camp admin permissions,
-external identity integration, login rate limiting, HTTPS deployment or frontend yet.
+external identity integration, HTTPS deployment or frontend yet.
 Audit records actors for existing domain mutations, but is not immutable and does not cover authentication activity.
 The model uses date intervals with exclusive checkout day. Initial date is the
 provided snapshot date. Do not expose this development API to the public internet.
@@ -148,3 +148,7 @@ A NO_FEASIBLE_BED conflict includes capacity: free_in_eligible_zone (unoccupied 
 An employee without a shift partner and without an explicit existing bed reservation receives a stay assignment, not a permanent reservation. On modeled departure the bed becomes available to the next eligible arrival; actual check-in still requires physical vacancy. Automatic assignment, manual conflict resolution and moves preserve this distinction. Existing fixed reservations (including singleton reservations) and reciprocal pairs remain protected; legacy singleton reservations are not silently reclaimed. This is a conservative product decision based on the source description of new employees as unassigned, not an explicit customer policy for all future employees.
 
 Local acceptance against the supplied original archive, using this core: all 16 rotations, 2,068 arrivals and 2,060 departures, 32 new employees registered, 0 allocation conflicts, 0 detected rule violations at rotation boundaries, all 509 initial fixed bed reservations unchanged. This is a modeled allocation run, not full HTTP or physical check-in acceptance. No original records are committed.
+
+### Login admission and API contract
+
+HTTP login is limited to five attempts per exact username and thirty per ASGI peer address in fixed 60-second windows, including successful attempts. Counters persist across processes and restarts and are incremented atomically before password hashing. A blocked attempt returns HTTP 429, detail LOGIN_RATE_LIMIT, and Retry-After in seconds. Username and peer keys are hashed; expired counters are removed on subsequent login requests. Direct local account CLI operations do not use the HTTP limiter. This is an MVP abuse-control policy, not a guarantee against distributed guessing. Shared NAT or proxy addresses share a budget, and targeted short lockouts remain possible. Configure Uvicorn's trusted proxy boundary explicitly; the application never reads raw X-Forwarded-For. Use a trusted TLS reverse proxy and independent network rate limiting before internet deployment. Login result and 401/429 responses are declared in OpenAPI. No existing success response fields were removed.

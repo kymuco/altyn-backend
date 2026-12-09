@@ -142,3 +142,9 @@ POST /partners with first_id, second_id, optional bed_id and revision links two 
 ### Capacity diagnostics
 
 A NO_FEASIBLE_BED conflict includes capacity: free_in_eligible_zone (unoccupied modeled beds meeting static zone constraints), free_reserved_for_others, free_shift_conflict, and free_eligible_now (passes the current individual bed checks, not proof of feasible pair allocation). Counts for blocking reasons may overlap. The engine does not release another worker's reservation automatically. This diagnostic is a snapshot at the time of the failed assignment, not an optimality certificate or confirmed physical-occupancy count.
+
+### Temporary accommodation for unpaired employees
+
+An employee without a shift partner and without an explicit existing bed reservation receives a stay assignment, not a permanent reservation. On modeled departure the bed becomes available to the next eligible arrival; actual check-in still requires physical vacancy. Automatic assignment, manual conflict resolution and moves preserve this distinction. Existing fixed reservations (including singleton reservations) and reciprocal pairs remain protected; legacy singleton reservations are not silently reclaimed. This is a conservative product decision based on the source description of new employees as unassigned, not an explicit customer policy for all future employees.
+
+Local acceptance against the supplied original archive, using this core: all 16 rotations, 2,068 arrivals and 2,060 departures, 32 new employees registered, 0 allocation conflicts, 0 detected rule violations at rotation boundaries, all 509 initial fixed bed reservations unchanged. This is a modeled allocation run, not full HTTP or physical check-in acceptance. No original records are committed.

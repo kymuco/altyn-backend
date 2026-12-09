@@ -211,6 +211,10 @@ def employee_alternatives(s,p):
         available.intersection_update(allowed)
     return candidate,pair,sorted(available)
 
+def retain_reservation(s,p,pair):
+    """Only a real pair or an existing explicit reservation is permanent."""
+    return len(pair)>1 or any(p["id"] in b["reserved"] for b in s["beds"].values())
+
 def place(s,p,kind,bed_id):
     s["stays"][p["id"]]=dict(id=p["id"],bed_id=bed_id,kind=kind,start=p["start"],end=p["end"])
 
@@ -258,7 +262,8 @@ def assign(s,p,kind):
         options=preferred or alternatives
         if options:
             bed_id=options[0]
-            candidate["beds"][bed_id]["reserved"]=pair
+            if retain_reservation(s,p,pair):
+                candidate["beds"][bed_id]["reserved"]=pair
             place(candidate,p,kind,bed_id)
             s.clear();s.update(candidate)
             return None
@@ -296,7 +301,8 @@ def resolve_arrival(s,id,bed_id):
     p=pending_arrival(s,id)
     candidate,pair,alternatives=employee_alternatives(s,p)
     if bed_id not in alternatives: raise ValueError("INCOMPATIBLE_BED")
-    candidate["beds"][bed_id]["reserved"]=pair
+    if retain_reservation(s,p,pair):
+        candidate["beds"][bed_id]["reserved"]=pair
     place(candidate,p,"employee",bed_id)
     for conflict in candidate["unresolved"]:
         if conflict.get("id")==id and conflict.get("date")==p["start"] and conflict.get("reason")=="NO_FEASIBLE_BED":
@@ -421,7 +427,7 @@ def move(s,employee_id,bed_id):
             errors=reasons(candidate,candidate["employees"][id],candidate["beds"][bed_id],"employee")
             # The current resident is leaving their old room; target occupancy is still checked.
             if errors: raise ValueError(",".join(errors))
-        candidate["beds"][bed_id]["reserved"]=pair
+        if fixed: candidate["beds"][bed_id]["reserved"]=pair
     else:
         errors=reasons(candidate,p,candidate["beds"][bed_id],stay["kind"])
         if errors: raise ValueError(",".join(errors))

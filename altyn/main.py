@@ -296,9 +296,10 @@ def commit(body:Commit,user=Depends(admin)):
 class Move(BaseModel):
     employee_id:str
     bed_id:str
+    revision:int=Field(ge=0)
 @app.post(P+"/allocation/move")
 def move(body:Move,user=Depends(admin)):
-    with store().edit() as s:
+    with store().edit(body.revision) as s:
         residence.initialize(s)
         core.move(s,body.employee_id,body.bed_id)
         event(s,"move",actor=user["username"],id=body.employee_id,bed_id=body.bed_id)
@@ -308,7 +309,7 @@ def conflict_options(employee_id:str,user=Depends(control)):
     rev,s=store().load()
     return {"revision":rev,**core.resolution_options(s,employee_id)}
 class Resolve(Move):
-    revision:int
+    pass
 @app.post(P+"/allocation/resolve")
 def resolve(body:Resolve,user=Depends(admin)):
     with store().edit(body.revision) as s:
@@ -378,8 +379,13 @@ def calendar_commit(body:AdvanceCommit,user=Depends(admin)):
     return {"date":body.until.isoformat(),"conflicts":failures}
 @app.get(P+"/validation")
 def validation(user=Depends(control)):
-    errors=core.validate_state(state())
-    return {"valid":not errors,"violations":errors}
+    s=state()
+    planned=core.validate_state(s)
+    physical=residence.validate_actual(s)
+    schedule=core.validate_schedule(s)
+    errors=[{**e,"scope":scope} for scope,items in (("planned",planned),("physical",physical),("sports",schedule)) for e in items]
+    return {"valid":not errors,"violations":errors,"planned_violations":planned,
+            "physical_violations":physical,"schedule_violations":schedule}
 @app.get(P+"/me/status")
 def me(user=Depends(worker)):
     s=state(); id=user["employee_id"]; p=s["employees"][id]

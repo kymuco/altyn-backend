@@ -103,3 +103,41 @@ def reconcile(s,check_out_ids,check_in_ids):
         check_in(candidate,id)
     s.clear();s.update(candidate)
     return {"checked_out":len(check_out_ids),"checked_in":len(check_in_ids)}
+
+def validate_actual(s):
+    """Validate physical safety independently of future reservations.
+
+    A pending move or overdue checkout is not a violation by itself.
+    Planned reservations may already point to a different bed.
+    """
+    errors=[]
+    occupied=set()
+    valid={}
+    roster=actual(s)
+    for id,stay in roster.items():
+        bed_id=stay.get("bed_id")
+        if bed_id in occupied:
+            errors.append({"id":id,"reason":"DOUBLE_OCCUPANCY"})
+        occupied.add(bed_id)
+        bed=s["beds"].get(bed_id)
+        kind=stay.get("kind")
+        people=s["employees"] if kind=="employee" else s["guests"] if kind=="guest" else {}
+        if stay.get("id")!=id or id not in people:
+            errors.append({"id":id,"reason":"UNKNOWN_PHYSICAL_PERSON"})
+            continue
+        if bed is None or bed["room_id"] not in s["rooms"]:
+            errors.append({"id":id,"reason":"UNKNOWN_BED"})
+            continue
+        if not stay.get("start") or not stay.get("end") or stay["start"]>=stay["end"] or stay["start"]>s["date"]:
+            errors.append({"id":id,"reason":"INVALID_PHYSICAL_INTERVAL"})
+        partner=people[id].get("partner") if kind=="employee" else None
+        if partner and partner in roster:
+            errors.append({"id":id,"reason":"PARTNER_SIMULTANEOUS_STAY"})
+        valid[id]=stay
+    # Clear planned reservation metadata, not physical occupants.
+    beds={id:{**b,"reserved":[]} for id,b in s["beds"].items()}
+    shadow={**s,"beds":beds,"stays":valid}
+    for id,stay in valid.items():
+        for reason in core.reasons(shadow,core.occupant(shadow,stay),beds[stay["bed_id"]],stay["kind"]):
+            errors.append({"id":id,"reason":reason})
+    return errors

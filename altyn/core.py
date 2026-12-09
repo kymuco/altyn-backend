@@ -4,7 +4,7 @@ import io
 import re
 import zipfile
 from copy import deepcopy
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, time
 from pathlib import PurePosixPath
 from openpyxl import load_workbook
 
@@ -131,6 +131,8 @@ def import_archive(raw):
             raise ValueError("Invalid occupancy reference")
     if any(x["facility_id"] not in facilities for x in schedule):
         raise ValueError("Invalid sport facility")
+    schedule_errors=validate_schedule(s)
+    if schedule_errors: raise ValueError("Invalid sports schedule: "+str(schedule_errors[:5]))
     if set(employees) & set(guests):
         raise ValueError("Employee and guest identifiers overlap")
     if any(g["start"]>=g["end"] or g["sex"] not in (MAN,WOMAN) for g in guests.values()):
@@ -331,9 +333,20 @@ def validate_state(s):
             if id not in s["employees"]:
                 errors.append({"id":id,"reason":"UNKNOWN_RESERVATION"})
     if errors: return errors
+    for b in s["beds"].values():
+        members=b["reserved"]
+        if len(members)>2:
+            errors.append({"id":b["id"],"reason":"TOO_MANY_BED_RESERVATIONS"})
+        elif len(members)==2:
+            first,second=members
+            if s["employees"][first].get("partner")!=second or s["employees"][second].get("partner")!=first:
+                errors.append({"id":b["id"],"reason":"UNRELATED_BED_RESERVATION"})
     for id,p in s["employees"].items():
         partner=p.get("partner")
         if partner:
+            other=s["employees"].get(partner)
+            if other is not None and any(p[k]!=other[k] for k in ("camp","sex","shift")):
+                errors.append({"id":id,"reason":"PARTNER_PROFILE_CONFLICT"})
             if partner==id or partner not in s["employees"] or s["employees"][partner].get("partner")!=id or reserved.get(id)!=reserved.get(partner):
                 errors.append({"id":id,"reason":"PARTNER_RESERVATION_MISMATCH"})
             if id in s["stays"] and partner in s["stays"]:
@@ -497,14 +510,70 @@ def overview(s):
         rows.append(dict(camp=camp,total=len(ids),occupied=len(occupied),repair=len(broken),free=len(ids-occupied-broken)))
     return rows
 
+WEEKDAYS=("Пн","Вт","Ср","Чт","Пт","Сб","Вс")
+
+def slot_interval(item):
+    start,end=time.fromisoformat(item["start"]),time.fromisoformat(item["end"])
+    if start.tzinfo is not None or end.tzinfo is not None or start>=end:
+        raise ValueError("Invalid same-day sport interval")
+    return start,end
+
+def validate_schedule(s):
+    """Reject ambiguous same-facility overlapping weekly slots at import."""
+    errors=[]
+    groups={}
+    for item in s["schedule"]:
+        id=item["id"]
+        f=s["facilities"].get(item["facility_id"])
+        if f is None or f["capacity"]<=0 or item["weekday"] not in WEEKDAYS:
+            errors.append({"id":id,"reason":"INVALID_SPORT_SLOT"})
+            continue
+        try:
+            start,end=slot_interval(item)
+        except (ValueError,TypeError):
+            errors.append({"id":id,"reason":"INVALID_SPORT_INTERVAL"})
+            continue
+        groups.setdefault((item["facility_id"],item["weekday"]),[]).append((start,end,id))
+    for slots in groups.values():
+        latest=None
+        for start,end,id in sorted(slots):
+            if latest is not None and start<latest:
+                errors.append({"id":id,"reason":"SPORT_SCHEDULE_OVERLAP"})
+            latest=max(latest,end) if latest is not None else end
+    return errors
+
 def sessions(s, on, camp=None):
-    weekday=("Пн","Вт","Ср","Чт","Пт","Сб","Вс")[date.fromisoformat(on).weekday()]
+    weekday=WEEKDAYS[date.fromisoformat(on).weekday()]
+    counts={}
+    waiting={}
+    for b in s["bookings"].values():
+        id=b["session_id"]
+        if b["status"] in ("booked","attended"): counts[id]=counts.get(id,0)+1
+        elif b["status"]=="waitlist": waiting[id]=waiting.get(id,0)+1
     result=[]
+    slots=[]
     for item in s["schedule"]:
         f=s["facilities"][item["facility_id"]]
         if item["weekday"]!=weekday or (camp and f["camp"]!=camp): continue
+        start,end=slot_interval(item)
         id=on+":"+item["id"]
-        count=sum(b["session_id"]==id and b["status"] in ("booked","attended") for b in s["bookings"].values())
-        waiting=sum(b["session_id"]==id and b["status"]=="waitlist" for b in s["bookings"].values())
-        result.append({**item,"id":id,"date":on,"camp":f["camp"],"facility":f["name"],"capacity":f["capacity"],"booked":count,"waiting":waiting,"available":max(0,f["capacity"]-count)})
+        slots.append((item,f,start,end,id))
+    for item,f,start,end,id in slots:
+        # Legacy overlapping schedules share the facility's physical capacity.
+        # Sweep clipped intervals; touching boundaries are not overlaps.
+        events={}
+        for other,_,a,z,other_id in slots:
+            if other["facility_id"]!=item["facility_id"]: continue
+            a,z=max(a,start),min(z,end)
+            if a>=z: continue
+            n=counts.get(other_id,0)
+            events[a]=events.get(a,0)+n
+            events[z]=events.get(z,0)-n
+        running=peak=0
+        for t in sorted(events):
+            running+=events[t]
+            peak=max(peak,running)
+        result.append({**item,"id":id,"date":on,"camp":f["camp"],"facility":f["name"],
+                       "capacity":f["capacity"],"booked":counts.get(id,0),"waiting":waiting.get(id,0),
+                       "available":max(0,f["capacity"]-peak)})
     return result

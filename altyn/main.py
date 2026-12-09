@@ -1,21 +1,27 @@
 """HTTP adapter for both clients. Provision credentials outside the repository."""
-import hashlib
-import hmac
-import json
+import zipfile
 import os
 import secrets
 import time
 from datetime import date
 from typing import Literal
-from fastapi import FastAPI, Depends, Header, HTTPException, UploadFile, File
+from fastapi import FastAPI, Depends, HTTPException, UploadFile, File
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.middleware.cors import CORSMiddleware
+from openpyxl.utils.exceptions import InvalidFileException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from . import core
 from .store import Store
+from .auth import Accounts
 
 app=FastAPI(title="Altyn Core",version="0.1.0")
 P="/api/v1"
-tokens={}
+origins=[x.strip() for x in os.getenv("ALTYN_CORS_ORIGINS","").split(",") if x.strip()]
+if origins:
+    if "*" in origins: raise RuntimeError("Configure explicit CORS origins")
+    app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=["GET","POST","PATCH","DELETE"],allow_headers=["Authorization","Content-Type"])
+bearer=HTTPBearer(auto_error=False)
 def store(): return Store()
 def state():
     return store().load()[1]
@@ -29,28 +35,27 @@ async def missing(request,exc):
 async def not_seeded(request,exc):
     return JSONResponse(status_code=503,content={"detail":"Import initial data first"})
 class Login(BaseModel):
-    username:str
-    password:str
+    username:str=Field(min_length=1,max_length=128)
+    password:str=Field(min_length=1,max_length=256)
 @app.get("/health")
 def health(): return {"status":"ok"}
+@app.get("/ready")
+def ready():
+    store().load()
+    return {"status":"ready"}
 @app.post(P+"/auth/login")
 def login(body:Login):
-    # JSON mapping of username to {password_sha256,role,employee_id}.
-    # For prototype use long randomly generated passwords; production needs an IdP.
-    accounts=json.loads(os.environ.get("ALTYN_ACCOUNTS","{}"))
-    account=accounts.get(body.username)
-    if not account or not hmac.compare_digest(hashlib.sha256(body.password.encode()).hexdigest(),account["password_sha256"]):
-        raise HTTPException(401,"Invalid credentials")
-    if account["role"] not in ("admin","manager","worker","master","instructor"):
-        raise HTTPException(403,"Invalid account role")
-    token=secrets.token_urlsafe(32)
-    tokens[token]=({k:v for k,v in account.items() if k!="password_sha256"},time.time()+43200)
-    return {"access_token":token,"token_type":"bearer","role":account["role"]}
-def auth(authorization:str=Header(default="")):
-    token=authorization.removeprefix("Bearer ") if authorization.startswith("Bearer ") else ""
-    entry=tokens.get(token)
-    if not entry or entry[1]<time.time(): raise HTTPException(401,"Login required")
-    return entry[0]
+    result=Accounts(store()).login(body.username,body.password)
+    if not result: raise HTTPException(401,"Invalid credentials",headers={"WWW-Authenticate":"Bearer"})
+    return result
+def auth(credentials:HTTPAuthorizationCredentials|None=Depends(bearer)):
+    user=Accounts(store()).identify(credentials.credentials) if credentials else None
+    if not user: raise HTTPException(401,"Login required",headers={"WWW-Authenticate":"Bearer"})
+    return user
+@app.post(P+"/auth/logout")
+def logout(user=Depends(auth),credentials:HTTPAuthorizationCredentials=Depends(bearer)):
+    Accounts(store()).logout(credentials.credentials)
+    return {"status":"ok"}
 def roles(*allowed):
     def check(user=Depends(auth)):
         if user["role"] not in allowed: raise HTTPException(403,"Forbidden")
@@ -81,9 +86,13 @@ def rooms(camp:str|None=None,building:str|None=None,user=Depends(control)):
 @app.get(P+"/rooms/{id}")
 def room(id:str,user=Depends(control)):
     s=state()
-    return {**s["rooms"][id],"beds":[b for b in s["beds"].values() if b["room_id"]==id]}
+    occupied={x["bed_id"]:x for x in s["stays"].values()}
+    return {**s["rooms"][id],"beds":[{**b,"stay":occupied.get(b["id"])} for b in s["beds"].values() if b["room_id"]==id]}
 @app.get(P+"/beds")
-def beds(user=Depends(control)): return list(state()["beds"].values())
+def beds(user=Depends(control)):
+    s=state()
+    occupied={x["bed_id"]:x for x in s["stays"].values()}
+    return [{**b,"stay":occupied.get(b["id"]),"available":b["id"] not in occupied and s["rooms"][b["room_id"]]["status"]=="работает" and not b["reserved"]} for b in s["beds"].values()]
 @app.get(P+"/occupancy")
 def occupancy(user=Depends(control)): return list(state()["stays"].values())
 @app.get(P+"/guest-bookings")
@@ -96,14 +105,19 @@ def rotations(user=Depends(control)):
 def rotation(id:str,user=Depends(control)): return state()["rotations"][id]
 @app.post(P+"/rotations/import")
 async def upload(file:UploadFile=File(...),user=Depends(admin)):
-    r=core.rotation(await file.read(5_000_001))
+    try:
+        r=core.rotation(await file.read(5_000_001))
+    except (ValueError,KeyError,TypeError,zipfile.BadZipFile,InvalidFileException,IndexError) as exc:
+        raise HTTPException(422,"Invalid rotation workbook") from exc
+    finally:
+        await file.close()
     with store().edit() as s:
         if r["date"] in s["rotations"]:
             if s["rotations"][r["date"]]!=r: raise ValueError("Rotation date already exists")
             return {"id":r["date"],"duplicate":True}
         if r["date"]<=s["date"]: raise ValueError("Rotation is in the past")
         s["rotations"][r["date"]]=r
-        event(s,"rotation_import",id=r["date"])
+        event(s,"rotation_import",actor=user["username"],id=r["date"])
     return {"id":r["date"],"duplicate":False}
 class Plan(BaseModel):
     rotation_id:str
@@ -123,7 +137,7 @@ def commit(body:Commit,user=Depends(admin)):
         violations=core.validate_state(planned)
         if violations: raise ValueError("PLAN_VIOLATES_RULES: "+str(violations[:5]))
         s.clear();s.update(planned)
-        event(s,"allocation_commit",rotation=body.rotation_id)
+        event(s,"allocation_commit",actor=user["username"],rotation=body.rotation_id)
     return {"date":body.rotation_id,"conflicts":failures}
 class Move(BaseModel):
     employee_id:str
@@ -132,7 +146,7 @@ class Move(BaseModel):
 def move(body:Move,user=Depends(admin)):
     with store().edit() as s:
         core.move(s,body.employee_id,body.bed_id)
-        event(s,"move",id=body.employee_id,bed_id=body.bed_id)
+        event(s,"move",actor=user["username"],id=body.employee_id,bed_id=body.bed_id)
     return {"status":"ok"}
 @app.get(P+"/allocation/conflicts/{employee_id}/options")
 def conflict_options(employee_id:str,user=Depends(control)):
@@ -144,7 +158,7 @@ class Resolve(Move):
 def resolve(body:Resolve,user=Depends(admin)):
     with store().edit(body.revision) as s:
         core.resolve_arrival(s,body.employee_id,body.bed_id)
-        event(s,"allocation_resolve",id=body.employee_id,bed_id=body.bed_id)
+        event(s,"allocation_resolve",actor=user["username"],id=body.employee_id,bed_id=body.bed_id)
     return {"status":"ok"}
 @app.get(P+"/forecast")
 def forecast(user=Depends(control)):
@@ -175,7 +189,7 @@ def commit_repair(body:RepairCommit,user=Depends(admin)):
         planned,result=core.repair_preview(s,body.room_id)
         if not result["feasible"]: raise HTTPException(409,detail=result)
         s.clear();s.update(planned)
-        event(s,"repair_evacuation",room_id=body.room_id,moves=result["moves"])
+        event(s,"repair_evacuation",actor=user["username"],room_id=body.room_id,moves=result["moves"])
     return result
 @app.get(P+"/validation")
 def validation(user=Depends(control)):
@@ -210,7 +224,7 @@ def book(body:Booking,user=Depends(worker)):
         if session["available"]<=0: raise ValueError("SESSION_FULL")
         booking={"id":secrets.token_hex(12),"employee_id":id,"session_id":session["id"],"status":"booked"}
         s["bookings"][booking["id"]]=booking
-        event(s,"sport_booking",id=booking["id"])
+        event(s,"sport_booking",actor=user["username"],id=booking["id"])
     return booking
 @app.get(P+"/me/bookings")
 def my_bookings(user=Depends(worker)):
@@ -221,7 +235,9 @@ def cancel(id:str,user=Depends(worker)):
         b=s["bookings"][id]
         if b["employee_id"]!=user["employee_id"]: raise HTTPException(403,"Forbidden")
         if b["status"]=="attended": raise ValueError("Already attended")
-        b["status"]="cancelled"
+        if b["status"]!="cancelled":
+            b["status"]="cancelled"
+            event(s,"sport_cancel",actor=user["username"],id=id)
     return {"status":"cancelled"}
 @app.get(P+"/sports/bookings")
 def bookings(session_id:str,user=Depends(sports)):
@@ -231,11 +247,13 @@ def attendance(id:str,user=Depends(sports)):
     with store().edit() as s:
         b=s["bookings"][id]
         if b["status"]=="cancelled": raise ValueError("Cancelled booking")
-        b["status"]="attended"
+        if b["status"]!="attended":
+            b["status"]="attended"
+            event(s,"sport_attendance",actor=user["username"],id=id)
     return {"status":"attended"}
 class Repair(BaseModel):
     room_id:str
-    description:str
+    description:str=Field(min_length=1,max_length=2000)
 class RepairStatus(BaseModel):
     status:Literal["open","in_progress","closed"]
 @app.get(P+"/maintenance")
@@ -247,13 +265,17 @@ def repair(body:Repair,user=Depends(admin)):
         s["rooms"][body.room_id]
         id=secrets.token_hex(12)
         s["maintenance"][id]={"id":id,**body.model_dump(),"status":"open"}
-        event(s,"repair_open",id=id)
+        event(s,"repair_open",actor=user["username"],id=id)
     return {"id":id}
 @app.patch(P+"/maintenance/{id}")
 def repair_status(id:str,body:RepairStatus,user=Depends(roles("admin","master"))):
     with store().edit() as s:
-        s["maintenance"][id]["status"]=body.status
-        event(s,"repair_status",id=id,status=body.status)
+        item=s["maintenance"][id]
+        allowed={"open":{"in_progress","closed"},"in_progress":{"closed"},"closed":set()}
+        if body.status!=item["status"]:
+            if body.status not in allowed[item["status"]]: raise ValueError("INVALID_REPAIR_TRANSITION")
+            item["status"]=body.status
+            event(s,"repair_status",actor=user["username"],id=id,status=body.status)
     return {"status":body.status}
 class RoomStatus(BaseModel):
     status:Literal["работает","на ремонте"]
@@ -264,7 +286,7 @@ def room_status(id:str,body:RoomStatus,user=Depends(admin)):
         if body.status=="на ремонте" and any(s["beds"][x["bed_id"]]["room_id"]==id for x in s["stays"].values()):
             raise ValueError("ROOM_OCCUPIED")
         r["status"]=body.status
-        event(s,"room_status",id=id,status=body.status)
+        event(s,"room_status",actor=user["username"],id=id,status=body.status)
     return r
 @app.get(P+"/audit")
 def audit(user=Depends(control)): return state()["history"]

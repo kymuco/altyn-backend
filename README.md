@@ -18,13 +18,20 @@ only on a trusted network with firewall and TLS/reverse proxy as appropriate.
 
 ## Accounts
 
-Set ALTYN_ACCOUNTS to a JSON object mapping usernames to objects with
-password_sha256 (hex SHA-256 of a **long randomly generated** password),
-role (admin, manager, worker, master, instructor), and employee_id for workers.
-No default account. POST /api/v1/auth/login with username/password; send the
-returned token as Authorization: Bearer TOKEN. Tokens expire after 12 hours,
-are process-local, and are invalidated on restart. Use one Uvicorn worker.
-This is a demo auth mechanism, not production identity management.
+Create accounts after seeding, using interactive password entry:
+
+    python -m altyn.accounts admin --role admin
+    python -m altyn.accounts 1116 --role worker --employee-id 1116
+
+Passwords must be at least 12 characters. No default accounts. Existing accounts
+are replaced only by the local CLI; replacement revokes all their sessions.
+The old ALTYN_ACCOUNTS SHA-256 configuration is no longer accepted: re-provision.
+POST /api/v1/auth/login with username/password; send Authorization: Bearer TOKEN.
+POST /api/v1/auth/logout revokes that token. Tokens expire after 12 hours and
+survive restart; only token hashes and salted PBKDF2 password digests are stored.
+Use /ready for database readiness and /health for process liveness.
+Optional ALTYN_CORS_ORIGINS is a comma-separated list of explicit browser origins.
+Deploy behind TLS; public internet exposure is not supported by this demo.
 
 ## Scope
 
@@ -49,8 +56,8 @@ Automatic allocation keeps a valid fixed bed; if unavailable, it may rebind both
 not enforced pending confirmation. Existing dataset inconsistencies need explicit
 reporting. No full CRUD for employees, shifts, reservations or sport schedules yet.
 No repair assignee workflow, per-camp admin permissions,
-production authentication, durable sessions, HTTPS deployment or frontend yet.
-Audit is basic; not immutable and does not capture every operation.
+external identity integration, login rate limiting, HTTPS deployment or frontend yet.
+Audit records actors for existing domain mutations, but is not immutable and does not cover authentication activity.
 The model uses date intervals with exclusive checkout day. Initial date is the
 provided snapshot date. Do not expose this development API to the public internet.
 

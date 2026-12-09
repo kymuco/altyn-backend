@@ -7,6 +7,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from altyn.main import app
 from altyn.store import Store
+from altyn.auth import Accounts
 from test_core import fixture
 
 class APITests(unittest.TestCase):
@@ -17,11 +18,12 @@ class APITests(unittest.TestCase):
             state["facilities"]={"f":{"id":"f","name":"Gym","camp":state["employees"]["1"]["camp"],"capacity":1}}
             state["schedule"]=[{"id":"1","facility_id":"f","weekday":"Чт","start":"17:00","end":"18:00","type":"Gym"}]
             Store(db).seed(state)
-            accounts={str(i):{"role":"worker","employee_id":str(i),"password_sha256":hashlib.sha256(b"test").hexdigest()} for i in (1,2)}
-            with patch.dict(os.environ,{"ALTYN_DB":db,"ALTYN_ACCOUNTS":json.dumps(accounts)}):
+            accounts=Accounts(Store(db))
+            for i in (1,2): accounts.provision(str(i),"test-password-123","worker",str(i))
+            with patch.dict(os.environ,{"ALTYN_DB":db}):
                 c=TestClient(app)
                 def login(i):
-                    r=c.post("/api/v1/auth/login",json={"username":str(i),"password":"test"})
+                    r=c.post("/api/v1/auth/login",json={"username":str(i),"password":"test-password-123"})
                     self.assertEqual(r.status_code,200)
                     return {"Authorization":"Bearer "+r.json()["access_token"]}
                 a,b=login(1),login(2)

@@ -53,7 +53,7 @@ are projected, not guaranteed reserved against arbitrary future edits. Manual
 movement can rebind a fixed pair to a compatible vacant unreserved bed.
 Automatic allocation keeps a valid fixed bed; if unavailable, it may rebind both partners to a compatible free unreserved bed without moving another resident. Global optimization remains open. Building specialization beyond gender, guest and L1/L2 is
 not enforced pending confirmation. Existing dataset inconsistencies need explicit
-reporting. Employee creation and descriptive edits, manual rotation creation/editing and future guest booking create/edit/cancel are supported. Changing employee allocation-critical fields or shift partners, deleting employees, and editing sports schedules remain open.
+reporting. Employee creation and descriptive edits, manual rotation creation/editing and future guest booking create/edit/cancel are supported. Changing employee allocation-critical fields, deleting employees, and editing sports schedules remain open. Explicit link/unlink operations manage compatible shift partners.
 No per-camp admin permissions,
 external identity integration, login rate limiting, HTTPS deployment or frontend yet.
 Audit records actors for existing domain mutations, but is not immutable and does not cover authentication activity.
@@ -134,3 +134,7 @@ CI generates a tiny invented case archive with all seven CSV headers and two rea
 ### Planned vs physical residence
 
 GET /occupancy remains the allocation plan; GET /occupancy/actual is the physically confirmed roster. POST /occupancy/check-in, /occupancy/check-out, /occupancy/confirm-move accept person_id and revision (from /overview). A planned rotation does not silently check people in or out. Legacy databases initialize physical presence from the current snapshot before their first planning mutation. Physical occupancy is stored as separate state metadata, not yet an independent normalized table. /me/status returns stay (physical), planned_stay, room, planned_room and checked_in, awaiting_checkin, checkout_pending, move_pending or not_checked_in. Check-in and confirmed moves reject occupied destination beds and incompatible roommates. To close a physically occupied room, first plan individual relocations and confirm the physical moves; closing a repair simulation cannot silently evict physical residents. Sports eligibility checks both actual presence and the planned stay. Actual confirmation uses the explicit modeled date, not real-time access control.
+
+### Shift partners
+
+POST /partners with first_id, second_id, optional bed_id and revision links two unpaired compatible employees. If one occupies a planned bed, the pair keeps that bed; otherwise an administrator may choose an available compatible bed. POST /partners/unlink with employee_id and revision removes both links and keeps an occupied bed assigned to its current planned resident. Operations reject mismatched actual/planned presence, existing incompatible pairs and occupied destinations. No automatic eviction or inferred pair changes. Historical HR rotation records are not rewritten.

@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from openpyxl.utils.exceptions import InvalidFileException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from . import core, sports as sport_engine, residence
+from . import core, sports as sport_engine, residence, pairs
 from .store import Store
 from .auth import Accounts
 
@@ -117,6 +117,26 @@ def edit_employee(id:str,body:EmployeeEdit,user=Depends(admin)):
             p.update(updates)
             event(s,"employee_update",actor=user["username"],id=id,fields=sorted(updates))
     return p
+class PairCreate(BaseModel):
+    first_id:str=Field(min_length=1,max_length=128)
+    second_id:str=Field(min_length=1,max_length=128)
+    bed_id:str|None=None
+    revision:int
+class PairRemove(BaseModel):
+    employee_id:str=Field(min_length=1,max_length=128)
+    revision:int
+@app.post(P+"/partners")
+def create_partner(body:PairCreate,user=Depends(admin)):
+    with store().edit(body.revision) as s:
+        result=pairs.link(s,body.first_id,body.second_id,body.bed_id)
+        event(s,"partner_link",actor=user["username"],**result)
+    return result
+@app.post(P+"/partners/unlink")
+def remove_partner(body:PairRemove,user=Depends(admin)):
+    with store().edit(body.revision) as s:
+        result=pairs.unlink(s,body.employee_id)
+        event(s,"partner_unlink",actor=user["username"],**result)
+    return result
 @app.get(P+"/rooms")
 def rooms(camp:str|None=None,building:str|None=None,user=Depends(control)):
     return [r for r in state()["rooms"].values() if (not camp or r["camp"]==camp) and (not building or r["building"]==building)]

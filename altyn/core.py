@@ -129,7 +129,25 @@ def import_archive(raw):
 def occupant(s, stay):
     return (s["employees"] if stay["kind"]=="employee" else s["guests"])[stay["id"]]
 
-def reasons(s, p, b, kind="employee"):
+def rule_context(s,p):
+    occupied=set()
+    shifts={}
+    fixed=set()
+    reserved_shifts={}
+    for stay in s["stays"].values():
+        if stay["id"]==p["id"]: continue
+        occupied.add(stay["bed_id"])
+        if stay["kind"]=="employee":
+            room=s["beds"][stay["bed_id"]]["room_id"]
+            shifts.setdefault(room,set()).add(occupant(s,stay)["shift"])
+    for bed in s["beds"].values():
+        if p["id"] in bed["reserved"]: fixed.add(bed["id"])
+        for id in bed["reserved"]:
+            reserved_shifts.setdefault(bed["room_id"],set()).add(s["employees"][id]["shift"])
+    return occupied,shifts,fixed,reserved_shifts
+
+def reasons(s, p, b, kind="employee", context=None):
+    occupied,shifts,fixed,reserved_shifts=context or rule_context(s,p)
     r = s["rooms"][b["room_id"]]
     out = []
     if r["status"] != "работает": out.append("ROOM_REPAIR")
@@ -141,26 +159,18 @@ def reasons(s, p, b, kind="employee"):
     else:
         if r["building"]=="П4": out.append("GUEST_ONLY")
         if (r["building"]=="Л1" and p["shift"]!=DAY) or (r["building"]=="Л2" and p["shift"]!=NIGHT): out.append("SHIFT_BUILDING")
-        reserved = [x["id"] for x in s["beds"].values() if p["id"] in x["reserved"]]
-        if reserved and b["id"] not in reserved: out.append("FIXED_BED")
+        if fixed and b["id"] not in fixed: out.append("FIXED_BED")
+        if shifts.get(r["id"],set())-{p["shift"]}: out.append("SHIFT_ROOM")
+        if reserved_shifts.get(r["id"],set())-{p["shift"]}: out.append("SHIFT_RESERVED")
     if b["reserved"] and p["id"] not in b["reserved"]: out.append("RESERVED_OTHER")
-    for stay in s["stays"].values():
-        if stay["id"]==p["id"]: continue
-        if stay["bed_id"]==b["id"]: out.append("BED_OCCUPIED")
-        if kind=="employee" and stay["kind"]=="employee" and s["beds"][stay["bed_id"]]["room_id"]==r["id"]:
-            if occupant(s,stay)["shift"]!=p["shift"]: out.append("SHIFT_ROOM")
-    # Reserve a room's shift even when its assigned occupants are away.
-    if kind=="employee":
-        for other in s["beds"].values():
-            if other["room_id"]==r["id"] and any(s["employees"][i]["shift"]!=p["shift"] for i in other["reserved"]):
-                out.append("SHIFT_RESERVED")
-                break
+    if b["id"] in occupied: out.append("BED_OCCUPIED")
     return sorted(set(out))
 
 def assign(s,p,kind):
     options=[]; rejected={}
+    context=rule_context(s,p)
     for b in s["beds"].values():
-        errors=reasons(s,p,b,kind)
+        errors=reasons(s,p,b,kind,context)
         if not errors:
             options.append(b)
         else:

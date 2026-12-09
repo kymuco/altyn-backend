@@ -214,6 +214,26 @@ def employee_alternatives(s,p):
 def place(s,p,kind,bed_id):
     s["stays"][p["id"]]=dict(id=p["id"],bed_id=bed_id,kind=kind,start=p["start"],end=p["end"])
 
+def capacity_diagnostics(s,p,kind):
+    """Count free beds in the modeled occupancy, not guaranteed placements.
+
+    Counts by blocking reason can overlap. Reservations and room shift
+    constraints are deliberately excluded from the static zone filter.
+    """
+    result=dict(free_in_eligible_zone=0,free_reserved_for_others=0,
+                free_shift_conflict=0,free_eligible_now=0)
+    zone_errors={"ROOM_REPAIR","WRONG_CAMP","GENDER_ZONE","WOMEN_P3",
+                 "GUEST_ZONE","GUEST_ONLY","SHIFT_BUILDING","BED_OCCUPIED"}
+    context=rule_context(s,p)
+    for bed in s["beds"].values():
+        errors=set(reasons(s,p,bed,kind,context))
+        if errors & zone_errors: continue
+        result["free_in_eligible_zone"]+=1
+        if "RESERVED_OTHER" in errors: result["free_reserved_for_others"]+=1
+        if errors & {"SHIFT_ROOM","SHIFT_RESERVED"}: result["free_shift_conflict"]+=1
+        if not errors: result["free_eligible_now"]+=1
+    return result
+
 def assign(s,p,kind):
     allowed,rejected=placement_options(s,p,kind)
     if kind=="employee":
@@ -233,7 +253,7 @@ def assign(s,p,kind):
         try:
             candidate,pair,alternatives=employee_alternatives(s,p)
         except ValueError as exc:
-            return dict(id=p["id"],kind=kind,reason="NO_FEASIBLE_BED",rejected=rejected,blocked_by=str(exc))
+            return dict(id=p["id"],kind=kind,reason="NO_FEASIBLE_BED",rejected=rejected,blocked_by=str(exc),capacity=capacity_diagnostics(s,p,kind))
         preferred=[id for id in allowed if id in alternatives and p["id"] in s["beds"][id]["reserved"]]
         options=preferred or alternatives
         if options:
@@ -245,7 +265,7 @@ def assign(s,p,kind):
     elif allowed:
         place(s,p,kind,allowed[0])
         return None
-    return dict(id=p["id"],kind=kind,reason="NO_FEASIBLE_BED",rejected=rejected)
+    return dict(id=p["id"],kind=kind,reason="NO_FEASIBLE_BED",rejected=rejected,capacity=capacity_diagnostics(s,p,kind))
 
 def pending_arrival(s,id):
     """Only a currently active, applied, failed HR arrival may be resolved."""

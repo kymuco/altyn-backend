@@ -138,3 +138,7 @@ GET /occupancy remains the allocation plan; GET /occupancy/actual is the physica
 ### Shift partners
 
 POST /partners with first_id, second_id, optional bed_id and revision links two unpaired compatible employees. If one occupies a planned bed, the pair keeps that bed; otherwise an administrator may choose an available compatible bed. POST /partners/unlink with employee_id and revision removes both links and keeps an occupied bed assigned to its current planned resident. Operations reject mismatched actual/planned presence, existing incompatible pairs and occupied destinations. No automatic eviction or inferred pair changes. Historical HR rotation records are not rewritten.
+
+### Capacity diagnostics
+
+A NO_FEASIBLE_BED conflict includes capacity: free_in_eligible_zone (unoccupied modeled beds meeting static zone constraints), free_reserved_for_others, free_shift_conflict, and free_eligible_now (passes the current individual bed checks, not proof of feasible pair allocation). Counts for blocking reasons may overlap. The engine does not release another worker's reservation automatically. This diagnostic is a snapshot at the time of the failed assignment, not an optimality certificate or confirmed physical-occupancy count.

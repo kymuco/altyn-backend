@@ -120,6 +120,8 @@ def commit(body:Commit,user=Depends(admin)):
     with store().edit(body.revision) as s:
         planned,failures=core.preview(s,body.rotation_id)
         if failures and not body.accept_unresolved: raise ValueError("Unresolved conflicts require confirmation")
+        violations=core.validate_state(planned)
+        if violations: raise ValueError("PLAN_VIOLATES_RULES: "+str(violations[:5]))
         s.clear();s.update(planned)
         event(s,"allocation_commit",rotation=body.rotation_id)
     return {"date":body.rotation_id,"conflicts":failures}
@@ -141,6 +143,15 @@ def forecast(user=Depends(control)):
         s,errors=core.preview(s,key)
         results.append({"date":key,"camps":core.overview(s),"conflicts":errors})
     return results
+@app.get(P+"/forecast/daily")
+def daily_forecast(until:date,user=Depends(control)):
+    s=state()
+    _,timeline=core.advance(s,until.isoformat())
+    return {"from":s["date"],"until":until.isoformat(),"days":timeline}
+@app.get(P+"/validation")
+def validation(user=Depends(control)):
+    errors=core.validate_state(state())
+    return {"valid":not errors,"violations":errors}
 @app.get(P+"/me/status")
 def me(user=Depends(worker)):
     s=state(); id=user["employee_id"]; p=s["employees"][id]

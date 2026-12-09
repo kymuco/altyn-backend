@@ -41,10 +41,11 @@ This is a demo auth mechanism, not production identity management.
 
 This is an initial implementation, not acceptance-certified. A rotation commit
 updates the modeled occupancy (not a separate physical check-in workflow).
-Guest occupancy is reconciled on rotation dates only, not every day or against
-future reservations; a day-by-day guest planner is still needed. Fixed beds are
-conservative; pair reassignment and optimization of globally feasible placements
-are not implemented. Building specialization beyond gender, guest and L1/L2 is
+Guests are reconciled daily in modeled rotation previews and daily forecasts.
+Guest-only day advancement is not committed separately yet; future bookings
+are projected, not guaranteed reserved against arbitrary future edits. Manual
+movement can rebind a fixed pair to a compatible vacant unreserved bed.
+Automatic global optimization and automatic relocation of fixed pairs remain open. Building specialization beyond gender, guest and L1/L2 is
 not enforced pending confirmation. Existing dataset inconsistencies need explicit
 reporting. No full CRUD for employees, shifts, reservations or sport schedules yet.
 No repair assignee workflow, what-if repair simulation, per-camp admin permissions,
@@ -60,6 +61,14 @@ Mobile: /auth/login, /me/status, /sports/sessions?on=YYYY-MM-DD,
 /me/bookings, POST /sports/bookings, DELETE /sports/bookings/{id}.
 Admin: /overview, /rooms, /beds, /employees, /occupancy, /rotations,
 POST /rotations/import (multipart), /allocation/preview, /allocation/commit,
-/allocation/move, /forecast, /maintenance, /guest-bookings, /audit.
+/allocation/move, /forecast, /forecast/daily?until=YYYY-MM-DD, /validation, /maintenance, /guest-bookings, /audit.
 Preview returns revision; commit requires rotation_id, revision, and explicit
 accept_unresolved=true if there are conflicts. Preview never mutates the DB.
+
+## Acceptance check against local competition archive
+
+    python -m altyn.acceptance "Материалы_Разработка_продукта.zip"
+
+Prints only counts and rule violations by type; exits nonzero on rule violations.
+Unallocated people are reported separately (not silently forced into invalid beds).
+The original archive is never uploaded by CI. Daily forecasts are pure simulations.

@@ -3,7 +3,7 @@ import csv
 import io
 import zipfile
 from copy import deepcopy
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import PurePosixPath
 from openpyxl import load_workbook
 
@@ -124,6 +124,12 @@ def import_archive(raw):
             raise ValueError("Invalid occupancy reference")
     if any(x["facility_id"] not in facilities for x in schedule):
         raise ValueError("Invalid sport facility")
+    if set(employees) & set(guests):
+        raise ValueError("Employee and guest identifiers overlap")
+    if any(g["start"]>=g["end"] or g["sex"] not in (MAN,WOMAN) for g in guests.values()):
+        raise ValueError("Invalid guest interval or sex")
+    errors=validate_state(s)
+    if errors: raise ValueError("Initial state violates rules: "+str(errors[:10]))
     return s
 
 def occupant(s, stay):
@@ -184,49 +190,130 @@ def assign(s,p,kind):
         if p.get("partner") in s["employees"]: b["reserved"].append(p["partner"])
     return None
 
-def preview(source, rotation_id):
-    s=deepcopy(source)
-    r=s["rotations"][rotation_id]
-    if rotation_id <= s["date"] or rotation_id in s["applied"]:
-        raise ValueError("Rotation already applied or out of order")
-    pending=sorted(k for k in s["rotations"] if k>s["date"] and k not in s["applied"])
-    if pending and pending[0]!=rotation_id:
-        raise ValueError("Apply earlier rotations first")
-    failures=[]
-    for p in r["departures"]:
-        if p["id"] not in s["stays"]:
-            failures.append(dict(id=p["id"],reason="DEPARTURE_NOT_OCCUPIED"))
-        else:
-            del s["stays"][p["id"]]
-    for id, stay in list(s["stays"].items()):
-        if stay["kind"]=="guest" and stay["end"]<=rotation_id:
+def validate_state(s):
+    """Independently check invariants; conflicts are not themselves violations."""
+    errors=[]
+    occupied=set()
+    reserved={}
+    for b in s["beds"].values():
+        for id in b["reserved"]:
+            if id in reserved:
+                errors.append({"id":id,"reason":"MULTIPLE_FIXED_BEDS"})
+            reserved[id]=b["id"]
+            if id not in s["employees"]:
+                errors.append({"id":id,"reason":"UNKNOWN_RESERVATION"})
+    if errors: return errors
+    for id,p in s["employees"].items():
+        partner=p.get("partner")
+        if partner and (partner not in s["employees"] or s["employees"][partner].get("partner")!=id or reserved.get(id)!=reserved.get(partner)):
+            errors.append({"id":id,"reason":"PARTNER_RESERVATION_MISMATCH"})
+    for id,stay in s["stays"].items():
+        bed=stay["bed_id"]
+        if bed in occupied:
+            errors.append({"id":id,"reason":"DOUBLE_OCCUPANCY"})
+        occupied.add(bed)
+        if bed not in s["beds"]:
+            errors.append({"id":id,"reason":"UNKNOWN_BED"})
+            continue
+        if not stay["start"]<=s["date"]<stay["end"]:
+            # Model may carry overdue workers until an HR departure is confirmed.
+            if stay["kind"]=="guest" or stay["start"]>s["date"]:
+                errors.append({"id":id,"reason":"INVALID_ACTIVE_INTERVAL"})
+        for reason in reasons(s,occupant(s,stay),s["beds"][bed],stay["kind"]):
+            errors.append({"id":id,"reason":reason})
+    return errors
+
+def reconcile_guests(s,on):
+    """Reconcile guests on a calendar date, checkout day exclusive."""
+    for id,stay in list(s["stays"].items()):
+        if stay["kind"]=="guest" and stay["end"]<=on:
             del s["stays"][id]
-    for p in r["arrivals"]:
-        old=s["employees"].get(p["id"])
-        if old and any(old[k]!=p[k] for k in ("camp","sex","shift")):
-            failures.append(dict(id=p["id"],reason="HR_PROFILE_CONFLICT"))
-            continue
-        if not old: s["employees"][p["id"]]={k:v for k,v in p.items() if k not in ("start","end")}
-        if p["id"] in s["stays"]:
-            failures.append(dict(id=p["id"],reason="ALREADY_OCCUPIED"))
-            continue
-        err=assign(s,{**s["employees"][p["id"]],"start":p["start"],"end":p["end"]},"employee")
-        if err: failures.append(err)
+    failures=[]
     for p in sorted(s["guests"].values(),key=lambda p:(p["start"],p["id"])):
-        if p["start"]<=rotation_id<p["end"] and p["id"] not in s["stays"]:
+        if p["start"]<=on<p["end"] and p["id"] not in s["stays"]:
             err=assign(s,p,"guest")
-            if err: failures.append(err)
-    s["date"]=rotation_id
-    s["applied"].append(rotation_id)
-    s["unresolved"].extend(failures)
-    return s, failures
+            if err: failures.append({**err,"date":on})
+    return failures
+
+def advance(source,target):
+    """Advance modeled state without mutating input. Process every calendar day."""
+    target=day(target)
+    if target<=source["date"]: raise ValueError("Target must be after state date")
+    if (date.fromisoformat(target)-date.fromisoformat(source["date"])).days>366:
+        raise ValueError("Forecast horizon exceeds 366 days")
+    s=deepcopy(source)
+    timeline=[]
+    current=date.fromisoformat(s["date"])
+    while current.isoformat()<target:
+        current+=timedelta(days=1)
+        on=current.isoformat()
+        failures=[]
+        r=s["rotations"].get(on)
+        if r and on not in s["applied"]:
+            for p in r["departures"]:
+                if p["id"] not in s["stays"]:
+                    failures.append(dict(id=p["id"],reason="DEPARTURE_NOT_OCCUPIED",date=on))
+                else:
+                    del s["stays"][p["id"]]
+            # Guest departures release beds before employee arrivals.
+            for id,stay in list(s["stays"].items()):
+                if stay["kind"]=="guest" and stay["end"]<=on: del s["stays"][id]
+            for p in r["arrivals"]:
+                old=s["employees"].get(p["id"])
+                if old and any(old[k]!=p[k] for k in ("camp","sex","shift")):
+                    failures.append(dict(id=p["id"],reason="HR_PROFILE_CONFLICT",date=on))
+                    continue
+                if not old: s["employees"][p["id"]]={k:v for k,v in p.items() if k not in ("start","end")}
+                if p["id"] in s["stays"]:
+                    failures.append(dict(id=p["id"],reason="ALREADY_OCCUPIED",date=on))
+                    continue
+                err=assign(s,{**s["employees"][p["id"]],"start":p["start"],"end":p["end"]},"employee")
+                if err: failures.append({**err,"date":on})
+            s["applied"].append(on)
+        failures.extend(reconcile_guests(s,on))
+        s["date"]=on
+        s["unresolved"].extend(failures)
+        timeline.append({"date":on,"rotation":bool(r),"camps":overview(s),"conflicts":failures})
+    return s,timeline
+
+def preview(source, rotation_id):
+    if rotation_id not in source["rotations"]: raise KeyError(rotation_id)
+    pending=sorted(k for k in source["rotations"] if k>source["date"] and k not in source["applied"])
+    if not pending or pending[0]!=rotation_id:
+        raise ValueError("Apply earlier rotations first or rotation already applied")
+    s,timeline=advance(source,rotation_id)
+    return s,[e for row in timeline for e in row["conflicts"]]
 
 def move(s,employee_id,bed_id):
+    """Move a current resident; rebind a fixed pair atomically if both profiles fit."""
     stay=s["stays"][employee_id]
     p=occupant(s,stay)
-    errors=reasons(s,p,s["beds"][bed_id],stay["kind"])
-    if errors: raise ValueError(",".join(errors))
-    stay["bed_id"]=bed_id
+    destination=s["beds"][bed_id]
+    if stay["bed_id"]==bed_id: return
+    candidate=deepcopy(s)
+    if stay["kind"]=="employee":
+        fixed=[b for b in candidate["beds"].values() if employee_id in b["reserved"]]
+        if len(fixed)>1: raise ValueError("MULTIPLE_FIXED_BEDS")
+        pair=list(fixed[0]["reserved"]) if fixed else [employee_id]
+        partner=p.get("partner")
+        if partner and partner not in pair:
+            raise ValueError("PARTNER_RESERVATION_MISMATCH")
+        if any(id!=employee_id and id in candidate["stays"] for id in pair):
+            raise ValueError("PARTNER_OCCUPIED")
+        if destination["reserved"]: raise ValueError("RESERVED_OTHER")
+        if fixed: fixed[0]["reserved"]=[]
+        for id in pair:
+            errors=reasons(candidate,candidate["employees"][id],candidate["beds"][bed_id],"employee")
+            # The current resident is leaving their old room; target occupancy is still checked.
+            if errors: raise ValueError(",".join(errors))
+        candidate["beds"][bed_id]["reserved"]=pair
+    else:
+        errors=reasons(candidate,p,candidate["beds"][bed_id],stay["kind"])
+        if errors: raise ValueError(",".join(errors))
+    candidate["stays"][employee_id]["bed_id"]=bed_id
+    errors=validate_state(candidate)
+    if errors: raise ValueError("INVALID_MOVE: "+str(errors[:5]))
+    s.clear();s.update(candidate)
 
 def overview(s):
     rows=[]
